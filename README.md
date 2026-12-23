@@ -41,7 +41,7 @@ What it doesn't do (yet): act as a remote. That needs a real base station to tes
 The main screen has a button bar, so most of this is on screen:
 
 - Left: Config (channel, answer type, welcome text, and the frequency the base will transmit on)
-- OK: start the base station. It asks first and tells you the frequency. While it's running the header is inverted and reads `TX <MHz>`, and OK stops it.
+- OK: start the base station. It asks first and tells you the frequency. While it's running the header is inverted and reads "Base on", and OK stops it.
 - Hold OK: clear the tally
 - Right: next answer type (A-E, Num, Text). Also clears, since it's a new question.
 - Up/Down: channel (AA through DD). Changing channel stops the base, so you confirm the new frequency before transmitting on it.

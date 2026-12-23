@@ -530,7 +530,7 @@ static bool icaptain_poll_radio(ICaptain* app) {
 // ---- Main screen ------------------------------------------------------------
 //
 //  0-11   header: state on the left, answer type and channel on the right.
-//         Inverted while transmitting, and showing the transmit frequency.
+//         Inverted while the base is transmitting.
 //  12-51  latest answer, then the tally (A-E) or the latest entry
 //  52-63  button bar
 
@@ -544,19 +544,16 @@ static void icaptain_format_mhz(char* out, size_t size, uint32_t hz) {
 
 static void icaptain_draw_header(Canvas* canvas, ICaptain* app) {
     const IClickerChannel* ch = &channels[app->channel];
-    char mhz[12];
     char line[32];
 
+    // The frequency is shown where it informs a choice (the confirm dialog
+    // and Config); here the channel letters are what the user matches.
     if(app->base_mode) {
         canvas_draw_box(canvas, 0, 0, 128, 11);
         canvas_set_color(canvas, ColorWhite);
-        icaptain_format_mhz(mhz, sizeof(mhz), ch->base_tx);
-        snprintf(line, sizeof(line), "TX %s", mhz);
-    } else {
-        strlcpy(line, "Listening", sizeof(line));
     }
     canvas_set_font(canvas, FontPrimary);
-    canvas_draw_str(canvas, 1, 9, line);
+    canvas_draw_str(canvas, 1, 9, app->base_mode ? "Base on" : "Listening");
 
     canvas_set_font(canvas, FontSecondary);
     snprintf(line, sizeof(line), "%s  %s", question_modes[app->question_mode].name, ch->name);
