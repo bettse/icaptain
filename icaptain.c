@@ -40,7 +40,8 @@ typedef enum {
 #define TX_MAX      20
 #define WELCOME_MS  1000
 #define REPEAT_MS   300
-#define HISTORY_LEN 4
+#define HISTORY_LEN 3
+#define VOTERS_MAX  256 // remotes remembered for the tally
 #define POLL_MS     2
 
 typedef struct {
@@ -143,6 +144,14 @@ typedef struct {
     uint8_t question_mode;
     uint32_t acks;
     uint32_t last_welcome;
+
+    // Live tally: each remote counts once, under its latest answer
+    struct {
+        uint8_t id[4];
+        char answer;
+    } voters[VOTERS_MAX];
+    uint16_t voter_count;
+    uint16_t tally[5]; // A-E
 } ICaptain;
 
 typedef struct {
@@ -400,6 +409,23 @@ static void icaptain_send_ack(ICaptain* app, const uint8_t* e) {
     radio_tx(app, 0x55, 0x55, tx, sizeof(tx));
 }
 
+static void icaptain_tally(ICaptain* app, const uint8_t* id, char answer) {
+    if(answer < 'A' || answer > 'E') return;
+    for(uint16_t i = 0; i < app->voter_count; i++) {
+        if(memcmp(app->voters[i].id, id, 4) == 0) {
+            app->tally[app->voters[i].answer - 'A']--;
+            app->voters[i].answer = answer;
+            app->tally[answer - 'A']++;
+            return;
+        }
+    }
+    if(app->voter_count == VOTERS_MAX) return;
+    memcpy(app->voters[app->voter_count].id, id, 4);
+    app->voters[app->voter_count].answer = answer;
+    app->voter_count++;
+    app->tally[answer - 'A']++;
+}
+
 static void icaptain_handle_rx(ICaptain* app, const uint8_t* buf) {
     FURI_LOG_I(
         TAG,
@@ -427,6 +453,7 @@ static void icaptain_handle_rx(ICaptain* app, const uint8_t* buf) {
     packet.repeats = 1;
     packet.tick = furi_get_tick();
     app->packets++;
+    if(packet.checksum_ok) icaptain_tally(app, packet.id, packet.answer);
 
     // The remote sends each press several times; show those as one line
     IClickerPacket* last = &app->history[0];
@@ -618,6 +645,24 @@ static void icaptain_draw(Canvas* canvas, void* model) {
             if(i == 0) canvas_set_font(canvas, FontPrimary);
             canvas_draw_str(canvas, 0, 22 + i * 10, line);
             canvas_set_font(canvas, FontSecondary);
+        }
+    }
+
+    // Tally row: one cell per answer, the current leader(s) inverted
+    if(app->rx_len == RX_LEN && app->voter_count) {
+        uint16_t top = 0;
+        for(uint8_t i = 0; i < 5; i++) top = MAX(top, app->tally[i]);
+        for(uint8_t i = 0; i < 5; i++) {
+            const uint8_t x = i * 26;
+            snprintf(line, sizeof(line), "%c %u", 'A' + i, app->tally[i]);
+            if(app->tally[i] == top) {
+                canvas_draw_box(canvas, x, 45, 24, 10);
+                canvas_set_color(canvas, ColorWhite);
+            } else {
+                canvas_draw_frame(canvas, x, 45, 24, 10);
+            }
+            canvas_draw_str_aligned(canvas, x + 12, 46, AlignCenter, AlignTop, line);
+            canvas_set_color(canvas, ColorBlack);
         }
     }
 
@@ -821,6 +866,8 @@ static bool icaptain_input(InputEvent* event, void* ctx) {
         app->noise = 0;
         app->acks = 0;
         app->longs = 0;
+        app->voter_count = 0;
+        memset(app->tally, 0, sizeof(app->tally));
         furi_mutex_release(app->mutex);
         break;
     default:

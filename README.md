@@ -19,6 +19,7 @@ This was written by Claude (Anthropic's model, via Claude Code) with me steering
 ## What it does
 
 - Receives multiple choice answers (A-E) and shows the remote's ID and answer
+- Keeps a live tally of A-E along the bottom, with the leader highlighted. Each remote counts once, under its latest answer.
 - Base mode: sends a welcome packet every second and ACKs answers
 - Handles all three iClicker2 question types: multiple choice, numeric, and short answer
 - Settings screen for the welcome text (8 characters), channel, and question type, saved to `/ext/apps_data/icaptain/settings.conf`
