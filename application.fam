@@ -1,0 +1,12 @@
+App(
+    appid="icaptain",
+    name="iCaptain",
+    apptype=FlipperAppType.EXTERNAL,
+    entry_point="icaptain_app",
+    stack_size=4 * 1024,
+    fap_category="Sub-GHz",
+    fap_version="0.1",
+    fap_icon="icaptain.png",
+    fap_description="iClicker receiver. A homage to iSkipper.",
+    fap_author="bettse",
+)
