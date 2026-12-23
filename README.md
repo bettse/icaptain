@@ -36,8 +36,6 @@ Main screen:
 - Hold OK: settings
 - Back: exit
 
-Base mode always starts off, so the app never transmits until you ask it to.
-
 ## Building
 
 ```
@@ -56,7 +54,8 @@ The packet formats (answers, welcome, ACKs) are written up in [PROTOCOL.md](PROT
 
 ## Limits
 
-- Stock Flipper firmware in the US region only transmits on 915-928 MHz. The base frequency for channels AA through CA is below that, so base mode only works on CB, CC, CD, DA, DB, DC and DD. The app shows "No TX here" on the others. Receiving works on all 16.
+- The app does not check the Flipper's region setting before transmitting. In base mode it transmits on the base frequency of whatever channel you pick, so picking a channel that's legal where you are is on you. The frequencies are in [PROTOCOL.md](PROTOCOL.md#channels). iClickers live in 902-928 MHz, which is a license-free band in the Americas and not in most other places (Europe, for one).
+- Base mode always starts off, and listening never transmits.
 - To change the channel on an iClicker2: hold power until the letters flash, then press the two letters.
 - Tested with one iClicker2. The original iClicker and iClicker+ should work for multiple choice (same packet), but I haven't tried one.
 

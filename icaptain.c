@@ -229,9 +229,8 @@ static void radio_tune(ICaptain* app) {
 // On air: [AA preamble] sync1 sync0 data...
 static void radio_tx(ICaptain* app, uint8_t sync1, uint8_t sync0, const uint8_t* data, uint8_t size) {
     uint32_t freq = channels[app->channel].base_tx;
-    // The Flipper's region table decides where it may transmit. For the US
-    // that is 915-928 MHz, which rules out the base frequency of channels AA-CA.
-    if(!furi_hal_region_is_frequency_allowed(freq)) return;
+    // No region check here: the firmware's table is not consulted, so picking
+    // a channel whose base frequency is legal where you are is up to the user.
     uint32_t t0 = DWT->CYCCNT;
 
     furi_hal_subghz_idle();
@@ -524,10 +523,6 @@ static bool icaptain_poll_radio(ICaptain* app) {
     return updated;
 }
 
-static uint32_t ch_base_tx(ICaptain* app) {
-    return channels[app->channel].base_tx;
-}
-
 // ---- UI -------------------------------------------------------------------
 
 typedef struct {
@@ -541,9 +536,7 @@ static void icaptain_draw(Canvas* canvas, void* model) {
 
     canvas_clear(canvas);
     canvas_set_font(canvas, FontPrimary);
-    if(app->base_mode && !furi_hal_region_is_frequency_allowed(ch_base_tx(app))) {
-        canvas_draw_str(canvas, 0, 9, "No TX here");
-    } else if(app->base_mode) {
+    if(app->base_mode) {
         snprintf(line, sizeof(line), "Base %s", question_modes[app->question_mode].name);
         canvas_draw_str(canvas, 0, 9, line);
     } else {

@@ -7,7 +7,30 @@ What iCaptain knows about what goes over the air. The multiple choice packet, ID
 - 2-FSK, about 152 kbps, roughly 225 kHz deviation, MSB first
 - No whitening, no encryption
 - A `AA` preamble, then the sync bytes shown below
-- Each two-letter channel is a pair of frequencies: one the remote transmits on, one the base replies on. AA (the default) is 917.0 / 903.5 MHz. The full table is in `icaptain.c`.
+- Each two-letter channel is a pair of frequencies: one the remote transmits on, one the base replies on. AA (the default) is 917.0 / 903.5 MHz.
+
+## Channels
+
+| Channel | Remote transmits (MHz) | Base transmits (MHz) |
+|---|---|---|
+| AA | 917.0 | 903.5 |
+| AB | 913.0 | 904.5 |
+| AC | 914.0 | 906.0 |
+| AD | 915.0 | 907.5 |
+| BA | 916.0 | 908.5 |
+| BB | 919.0 | 910.0 |
+| BC | 920.0 | 911.5 |
+| BD | 921.0 | 912.5 |
+| CA | 922.0 | 914.0 |
+| CB | 923.0 | 915.5 |
+| CC | 907.0 | 916.5 |
+| CD | 908.0 | 918.0 |
+| DA | 905.5 | 919.0 |
+| DB | 909.0 | 920.5 |
+| DC | 911.0 | 922.0 |
+| DD | 910.0 | 923.0 |
+
+In base mode iCaptain transmits on the "base transmits" frequency and nothing else. Only CB has been tested on air; the rest are from iSkipper's table.
 
 ## Packets
 
