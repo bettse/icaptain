@@ -4,13 +4,17 @@ A Flipper Zero app that talks to iClicker remotes. It listens for answers, and i
 
 The name is a homage to [iSkipper](https://github.com/wizard97/iSkipper), which did the original protocol work on an Arduino + RFM69.
 
-| Listening | Base station |
+| Listening | Starting the base |
 |---|---|
-| ![listening](screenshots/listening.png) | ![base station](screenshots/base.png) |
+| ![listening](screenshots/listening.png) | ![confirm](screenshots/confirm.png) |
 
-| Settings | Welcome text |
+| Transmitting | Settings |
 |---|---|
-| ![settings](screenshots/settings.png) | ![welcome text editor](screenshots/welcome.png) |
+| ![base station](screenshots/base.png) | ![settings](screenshots/settings.png) |
+
+| Welcome text |
+|---|
+| ![welcome text editor](screenshots/welcome.png) |
 
 ## LLM disclaimer
 
@@ -19,7 +23,7 @@ This was written by Claude (Anthropic's model, via Claude Code) with me steering
 ## What it does
 
 - Receives multiple choice answers (A-E) and shows the remote's ID and answer
-- Keeps a live tally of A-E along the bottom, with the leader highlighted. Each remote counts once, under its latest answer.
+- Keeps a live tally of A-E with the leader highlighted. Each remote counts once, under its latest answer.
 - Base mode: sends a welcome packet every second and ACKs answers
 - Handles all three iClicker2 question types: multiple choice, numeric, and short answer
 - Settings screen for the welcome text (8 characters), channel, and question type, saved to `/ext/apps_data/icaptain/settings.conf`
@@ -28,14 +32,16 @@ What it doesn't do (yet): act as a remote. That needs a real base station to tes
 
 ## Controls
 
-Main screen:
+The main screen has a button bar, so most of this is on screen:
 
-- Left/Right: channel (AA through DD)
-- Up: base mode on/off
-- Down: question type (ABC, Num, Alpha)
-- OK: clear the counters
-- Hold OK: settings
+- Left: Config (channel, answer type, welcome text, and the frequency the base will transmit on)
+- OK: start the base station. It asks first and tells you the frequency. While it's running the header is inverted and reads `TX <MHz>`, and OK stops it.
+- Hold OK: clear the tally
+- Right: next answer type (A-E, Num, Text). Also clears, since it's a new question.
+- Up/Down: channel (AA through DD). Changing channel stops the base, so you confirm the new frequency before transmitting on it.
 - Back: exit
+
+The base never starts on its own: not at launch, and not from a single key press.
 
 ## Building
 
@@ -56,7 +62,7 @@ The packet formats (answers, welcome, ACKs) are written up in [PROTOCOL.md](PROT
 ## Limits
 
 - The app does not check the Flipper's region setting before transmitting. In base mode it transmits on the base frequency of whatever channel you pick, so picking a channel that's legal where you are is on you. The frequencies are in [PROTOCOL.md](PROTOCOL.md#channels). iClickers live in 902-928 MHz, which is a license-free band in the Americas and not in most other places (Europe, for one).
-- Base mode always starts off, and listening never transmits.
+- Listening never transmits.
 - To change the channel on an iClicker2: hold power until the letters flash, then press the two letters.
 - Tested with one iClicker2. The original iClicker and iClicker+ should work for multiple choice (same packet), but I haven't tried one.
 
