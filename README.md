@@ -12,9 +12,15 @@ The name is a homage to [iSkipper](https://github.com/wizard97/iSkipper), which 
 |---|---|
 | ![base station](screenshots/base.png) | ![settings](screenshots/settings.png) |
 
+| Tally | Numeric answer |
+|---|---|
+| ![tally](screenshots/tally.png) | ![numeric entry](screenshots/entry.png) |
+
 | Welcome text |
 |---|
 | ![welcome text editor](screenshots/welcome.png) |
+
+(The tally and numeric screenshots use made-up data: I only own one remote.)
 
 ## LLM disclaimer
 

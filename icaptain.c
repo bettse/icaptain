@@ -602,16 +602,15 @@ static void icaptain_draw_tally(Canvas* canvas, ICaptain* app) {
         app->voter_count == 1 ? "" : "s");
     canvas_draw_str_aligned(canvas, 127, 21, AlignRight, AlignBottom, line);
 
-    // One cell per answer, the leader (or tied leaders) inverted
+    // One column per answer, the leader (or tied leaders) inverted
     uint16_t top = 0;
     for(uint8_t i = 0; i < 5; i++) top = MAX(top, app->tally[i]);
     for(uint8_t i = 0; i < 5; i++) {
         const uint8_t x = i * 26;
+        // No frame on the others: two big digits fill the whole cell width
         if(app->tally[i] == top) {
-            canvas_draw_rbox(canvas, x, 23, 24, 28, 2);
+            canvas_draw_rbox(canvas, x, 23, 24, 27, 2);
             canvas_set_color(canvas, ColorWhite);
-        } else {
-            canvas_draw_rframe(canvas, x, 23, 24, 28, 2);
         }
         const char letter[2] = {'A' + i, 0};
         canvas_set_font(canvas, FontSecondary);
@@ -619,7 +618,7 @@ static void icaptain_draw_tally(Canvas* canvas, ICaptain* app) {
         snprintf(line, sizeof(line), "%u", app->tally[i]);
         // FontBigNumbers fits two digits in a cell
         canvas_set_font(canvas, app->tally[i] < 100 ? FontBigNumbers : FontPrimary);
-        canvas_draw_str_aligned(canvas, x + 12, 49, AlignCenter, AlignBottom, line);
+        canvas_draw_str_aligned(canvas, x + 12, 47, AlignCenter, AlignBottom, line);
         canvas_set_color(canvas, ColorBlack);
     }
 }
