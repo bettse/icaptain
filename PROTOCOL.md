@@ -73,5 +73,5 @@ From a disassembly of base firmware v6.02 (the dump in [ammaraskar/iClicker-base
 - Poll closed: `55 55 55 E0 E1 ~E2 (E3 & F0 | 6) 66`, and the welcome packet switches to the multiple choice mode bytes.
 - The base checks that the byte after the ID (`33`, `BB`) is the type nibble doubled, and never looks at the numeric point byte.
 - There are more packet types: 4 and C (14 and 17 bytes, "sequence" numeric and alphanumeric, with ACKs `4 / 44` and `C / CC` followed by a count) and 7 and 8 (23 and 25 bytes). I haven't seen a remote send any of these.
-- If E0 is 0x55 or 0x00 the base sends 0x99 or 0x66 in its place in the ACK.
+- If E0 is 0x55 or 0x00 the base substitutes 0x99 or 0x66: in place in the numeric and short answer ACKs, and in the echo by appending a second copy, `55 55 55 E0 E1 E2 E3 | 99 E1 E2 E3`. Presumably a remote with such an ID listens for the substitute, since 55 looks like preamble. iCaptain does the same; about 1 remote in 128 is affected, and mine isn't one of them.
 - A real base sends the welcome packet about every 2 seconds, and its default text is WELCOME.

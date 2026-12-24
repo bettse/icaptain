@@ -404,15 +404,19 @@ static void icaptain_send_welcome(ICaptain* app) {
 // is what a real base sends when a non multiple choice packet turns up during
 // a multiple choice question; the remote accepts it for A-E answers too, and
 // sending it to a numeric answer knocks the remote out of numeric mode.
-// Not handled: a real base replaces E0 = 0x55 / 0x00 with 0x99 / 0x66.
+// A first ID byte of 0x55 or 0x00 would look like preamble or silence, so
+// the base substitutes 0x99 or 0x66 for it (generate_ack_payload, 0x10BE in
+// the firmware): in place in the n form, and as a second copy of the packet
+// appended to the echo.
 static void icaptain_send_ack(ICaptain* app, const uint8_t* e) {
+    const uint8_t e0 = e[0] == 0x55 ? 0x99 : e[0] == 0x00 ? 0x66 : e[0];
     if(app->question_mode == 0) {
-        uint8_t tx[5] = {0x55, e[0], e[1], e[2], e[3]};
-        radio_tx(app, 0x55, 0x55, tx, sizeof(tx));
+        uint8_t tx[9] = {0x55, e[0], e[1], e[2], e[3], e0, e[1], e[2], e[3]};
+        radio_tx(app, 0x55, 0x55, tx, e0 == e[0] ? 5 : 9);
         return;
     }
     uint8_t n = question_modes[app->question_mode].mode1 & 0x0F;
-    uint8_t tx[6] = {0x55, e[0], e[1], (uint8_t)~e[2], (e[3] & 0xF0) | n, (n << 4) | n};
+    uint8_t tx[6] = {0x55, e0, e[1], (uint8_t)~e[2], (e[3] & 0xF0) | n, (n << 4) | n};
     radio_tx(app, 0x55, 0x55, tx, sizeof(tx));
 }
 
