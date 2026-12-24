@@ -17,6 +17,8 @@
 #include <gui/modules/variable_item_list.h>
 #include <input/input.h>
 #include <storage/storage.h>
+#include <dialogs/dialogs.h>
+#include <toolbox/path.h>
 #include <flipper_format/flipper_format.h>
 #include <notification/notification_messages.h>
 #include <cc1101_regs.h>
@@ -29,11 +31,36 @@
 #define WELCOME_LEN      8
 #define WELCOME_DEFAULT  "ICAPTAIN"
 
+// Saved remotes: one small text file each, like the Flipper's .nfc or .rfid
+#define REMOTE_DIR       EXT_PATH("apps_data/icaptain/remotes")
+#define REMOTE_EXT       ".iclicker"
+#define REMOTE_HEADER    "iClicker remote"
+#define REMOTE_VERSION   1
+#define REMOTE_NAME_LEN  20
+#define REMOTE_MODEL_V2   "iClicker 2"
+#define REMOTE_MODEL_ANY  "unknown"
+
+// Module callbacks (list item chosen, text entered, dialog button) run while
+// the module's view model is locked. Blocking there (a file browser, an SD
+// write) can deadlock: the GUI thread waits for that lock to redraw, and
+// whatever we are waiting on needs the GUI. So the callbacks only post one of
+// these events and the work happens in icaptain_custom_event.
+typedef enum {
+    ICaptainEventEditWelcome,
+    ICaptainEventWelcomeEntered,
+    ICaptainEventSaveRemote,
+    ICaptainEventNameEntered,
+    ICaptainEventBrowseRemotes,
+    ICaptainEventBaseConfirmed,
+    ICaptainEventBaseCancelled,
+} ICaptainEvent;
+
 typedef enum {
     ICaptainViewMain,
     ICaptainViewSettings,
     ICaptainViewTextInput,
     ICaptainViewConfirm,
+    ICaptainViewEmulate,
 } ICaptainView;
 
 #define RX_LEN      6 // third sync byte + 5 byte packet
@@ -116,12 +143,28 @@ typedef struct {
     VariableItem* question_item;
     VariableItem* welcome_item;
     VariableItem* base_tx_item;
+    VariableItem* save_item;
+    View* emulate_view;
     TextInput* text_input;
     DialogEx* confirm;
     char welcome[WELCOME_LEN + 1]; // text the base shows on the remote's LCD
     char welcome_edit[WELCOME_LEN + 1];
     char confirm_text[64];
     char base_tx_text[16];
+    char heard_text[12];
+    char name_edit[REMOTE_NAME_LEN + 1];
+
+    // The last remote heard, of any packet type: what "Save remote" saves
+    bool has_heard;
+    uint8_t heard_id[4];
+    bool heard_is_v2; // seen sending a numeric or text answer, which only an iClicker 2 can
+
+    // A loaded remote being emulated
+    char emu_name[REMOTE_NAME_LEN + 1];
+    uint8_t emu_id[4];
+    bool emu_is_v2;
+    uint8_t emu_answer; // 0-4 for A-E
+    const char* emu_status;
     bool settings_dirty;
     uint32_t settings_changed_at;
 
@@ -231,12 +274,11 @@ static void radio_tune(ICaptain* app) {
     furi_hal_subghz_rx();
 }
 
-// Send one packet on the base -> remote frequency, then go back to listening.
+// Send one packet and leave the radio idle.
 // On air: [AA preamble] sync1 sync0 data...
-static void radio_tx(ICaptain* app, uint8_t sync1, uint8_t sync0, const uint8_t* data, uint8_t size) {
-    uint32_t freq = channels[app->channel].base_tx;
-    // No region check here: the firmware's table is not consulted, so picking
-    // a channel whose base frequency is legal where you are is up to the user.
+// No region check here: the firmware's table is not consulted, so picking
+// a channel whose frequencies are legal where you are is up to the user.
+static void radio_send(uint32_t freq, uint8_t sync1, uint8_t sync0, const uint8_t* data, uint8_t size) {
     uint32_t t0 = DWT->CYCCNT;
 
     furi_hal_subghz_idle();
@@ -278,7 +320,11 @@ static void radio_tx(ICaptain* app, uint8_t sync1, uint8_t sync0, const uint8_t*
         state);
     furi_hal_subghz_idle();
     furi_hal_subghz_flush_tx();
+}
 
+// Go back to listening for remotes on the current channel.
+static void radio_listen(ICaptain* app) {
+    furi_hal_subghz_idle();
     cc_write_reg(CC1101_SYNC1, 0x85);
     cc_write_reg(CC1101_SYNC0, 0x85);
     cc_write_reg(CC1101_PKTLEN, app->rx_len);
@@ -287,7 +333,20 @@ static void radio_tx(ICaptain* app, uint8_t sync1, uint8_t sync0, const uint8_t*
     furi_hal_subghz_rx();
 }
 
+// Send one packet as the base (on the base -> remote frequency), then listen again.
+static void radio_tx(ICaptain* app, uint8_t sync1, uint8_t sync0, const uint8_t* data, uint8_t size) {
+    radio_send(channels[app->channel].base_tx, sync1, sync0, data, size);
+    radio_listen(app);
+}
+
 // ---- iClicker protocol (ported from iSkipper) ----------------------------
+
+static void iclicker_encode_id(const uint8_t* id, uint8_t* e) {
+    e[0] = ((id[0] >> 5) & 0x4) | ((id[0] << 3) & 0xf8) | (id[1] >> 7);
+    e[1] = ((id[1] << 1) & 0xfc) | ((id[0] >> 6) & 0x01);
+    e[2] = (id[1] << 7) | ((id[0] >> 5) & 0x01) | ((id[2] >> 1) & 0x7c);
+    e[3] = ((id[2] & 0x7) << 5) | ((id[2] & 0x1) << 4);
+}
 
 static void iclicker_decode_id(const uint8_t* e, uint8_t* id) {
     id[0] = (e[0] >> 3) | ((e[2] & 0x1) << 5) | ((e[1] & 0x1) << 6) | ((e[0] & 0x4) << 5);
@@ -463,6 +522,14 @@ static bool icaptain_handle_short(ICaptain* app, const uint8_t* buf, int8_t rssi
     FURI_LOG_I(
         TAG, "rx 85 %02X %02X %02X %02X %02X rssi %d", p[0], p[1], p[2], p[3], p[4], rssi);
 
+    uint8_t id[4];
+    iclicker_decode_id(p, id);
+    // An A-E packet says nothing about the model, so only forget what we
+    // knew if this is a different remote
+    if(memcmp(id, app->heard_id, 4) != 0) app->heard_is_v2 = false;
+    memcpy(app->heard_id, id, 4);
+    app->has_heard = true;
+
     char answer = iclicker_decode_answer(p[3]);
     if(answer >= 'A' && answer <= 'E') {
         iclicker_decode_id(p, app->last_id);
@@ -513,6 +580,9 @@ static bool icaptain_poll_radio(ICaptain* app) {
             if(ok) {
                 strlcpy(app->entry, entry, sizeof(app->entry));
                 iclicker_decode_id(p, app->entry_id);
+                memcpy(app->heard_id, app->entry_id, 4);
+                app->has_heard = true;
+                app->heard_is_v2 = true;
                 app->entries++;
                 notification_message(app->notifications, &sequence_blink_green_10);
                 memcpy(ack_for, p, 4);
@@ -792,6 +862,20 @@ static void icaptain_settings_refresh(ICaptain* app) {
     icaptain_format_mhz(mhz, sizeof(mhz), channels[app->channel].base_tx);
     snprintf(app->base_tx_text, sizeof(app->base_tx_text), "%s MHz", mhz);
     variable_item_set_current_value_text(app->base_tx_item, app->base_tx_text);
+
+    if(app->has_heard) {
+        snprintf(
+            app->heard_text,
+            sizeof(app->heard_text),
+            "%02X%02X%02X%02X",
+            app->heard_id[0],
+            app->heard_id[1],
+            app->heard_id[2],
+            app->heard_id[3]);
+    } else {
+        strlcpy(app->heard_text, "none yet", sizeof(app->heard_text));
+    }
+    variable_item_set_current_value_text(app->save_item, app->heard_text);
 }
 
 static void icaptain_channel_changed(VariableItem* item) {
@@ -817,8 +901,12 @@ static bool icaptain_welcome_validator(const char* text, FuriString* error, void
     return true;
 }
 
-static void icaptain_welcome_entered(void* ctx) {
+static void icaptain_welcome_entered_cb(void* ctx) {
     ICaptain* app = ctx;
+    view_dispatcher_send_custom_event(app->view_dispatcher, ICaptainEventWelcomeEntered);
+}
+
+static void icaptain_welcome_entered(ICaptain* app) {
     furi_mutex_acquire(app->mutex, FuriWaitForever);
     for(size_t i = 0; i <= WELCOME_LEN; i++) {
         char c = app->welcome_edit[i];
@@ -831,16 +919,302 @@ static void icaptain_welcome_entered(void* ctx) {
     view_dispatcher_switch_to_view(app->view_dispatcher, ICaptainViewSettings);
 }
 
+// ---- Saved remotes ----------------------------------------------------------
+//
+// A saved remote is a FlipperFormat text file in REMOTE_DIR:
+//
+//   Filetype: iClicker remote
+//   Version: 1
+//   ID: AC 34 91 09        the 8 digits printed on the back of the remote
+//   Channel: CB            where it was heard; loading switches to it
+//   Model: iClicker 2      "iClicker 2" once it has been seen sending a numeric
+//                          or text answer, otherwise "unknown" (the packet has
+//                          no model field, and A-E looks the same from all of
+//                          them). Optional; edit by hand if you know better.
+//
+// The file name is the remote's name.
+
+static bool icaptain_remote_write(ICaptain* app, const char* name) {
+    Storage* storage = furi_record_open(RECORD_STORAGE);
+    storage_simply_mkdir(storage, EXT_PATH("apps_data/icaptain"));
+    storage_simply_mkdir(storage, REMOTE_DIR);
+    FuriString* path = furi_string_alloc_printf("%s/%s%s", REMOTE_DIR, name, REMOTE_EXT);
+    FlipperFormat* file = flipper_format_file_alloc(storage);
+    bool ok = false;
+    do {
+        if(!flipper_format_file_open_always(file, furi_string_get_cstr(path))) break;
+        if(!flipper_format_write_header_cstr(file, REMOTE_HEADER, REMOTE_VERSION)) break;
+        if(!flipper_format_write_hex(file, "ID", app->heard_id, 4)) break;
+        if(!flipper_format_write_string_cstr(file, "Channel", channels[app->channel].name)) break;
+        if(!flipper_format_write_string_cstr(
+               file, "Model", app->heard_is_v2 ? REMOTE_MODEL_V2 : REMOTE_MODEL_ANY))
+            break;
+        ok = true;
+    } while(false);
+    if(!ok) FURI_LOG_E(TAG, "could not save %s", furi_string_get_cstr(path));
+    flipper_format_free(file);
+    furi_string_free(path);
+    furi_record_close(RECORD_STORAGE);
+    return ok;
+}
+
+static bool icaptain_remote_read(ICaptain* app, const char* path) {
+    Storage* storage = furi_record_open(RECORD_STORAGE);
+    FlipperFormat* file = flipper_format_file_alloc(storage);
+    FuriString* text = furi_string_alloc();
+    bool ok = false;
+    do {
+        if(!flipper_format_file_open_existing(file, path)) break;
+        uint32_t version = 0;
+        if(!flipper_format_read_header(file, text, &version)) break;
+        if(furi_string_cmp_str(text, REMOTE_HEADER) != 0 || version != REMOTE_VERSION) break;
+        uint8_t id[4];
+        if(!flipper_format_read_hex(file, "ID", id, 4)) break;
+        if((id[0] ^ id[1] ^ id[2]) != id[3]) break; // the 4th byte is a check byte
+        memcpy(app->emu_id, id, 4);
+        if(flipper_format_read_string(file, "Channel", text)) {
+            for(uint8_t i = 0; i < CHANNEL_COUNT; i++) {
+                if(furi_string_cmp_str(text, channels[i].name) == 0) app->channel = i;
+            }
+        }
+        app->emu_is_v2 = flipper_format_read_string(file, "Model", text) &&
+                         furi_string_cmp_str(text, REMOTE_MODEL_V2) == 0;
+        ok = true;
+    } while(false);
+    furi_string_free(text);
+    flipper_format_free(file);
+    furi_record_close(RECORD_STORAGE);
+    return ok;
+}
+
+static bool icaptain_name_validator(const char* text, FuriString* error, void* ctx) {
+    UNUSED(ctx);
+    if(strlen(text) == 0) {
+        furi_string_set(error, "Give it a name");
+        return false;
+    }
+    return true;
+}
+
+static void icaptain_name_entered_cb(void* ctx) {
+    ICaptain* app = ctx;
+    view_dispatcher_send_custom_event(app->view_dispatcher, ICaptainEventNameEntered);
+}
+
+static void icaptain_name_entered(ICaptain* app) {
+    bool ok = icaptain_remote_write(app, app->name_edit);
+    notification_message(app->notifications, ok ? &sequence_success : &sequence_error);
+    view_dispatcher_switch_to_view(app->view_dispatcher, ICaptainViewSettings);
+}
+
+static void icaptain_remote_save_prompt(ICaptain* app) {
+    if(!app->has_heard) {
+        notification_message(app->notifications, &sequence_error);
+        return;
+    }
+    snprintf(
+        app->name_edit,
+        sizeof(app->name_edit),
+        "Remote_%02X%02X%02X%02X",
+        app->heard_id[0],
+        app->heard_id[1],
+        app->heard_id[2],
+        app->heard_id[3]);
+    text_input_reset(app->text_input);
+    text_input_set_header_text(app->text_input, "Name this remote");
+    text_input_set_validator(app->text_input, icaptain_name_validator, app);
+    text_input_set_result_callback(
+        app->text_input, icaptain_name_entered_cb, app, app->name_edit, sizeof(app->name_edit), false);
+    view_dispatcher_switch_to_view(app->view_dispatcher, ICaptainViewTextInput);
+}
+
+static void icaptain_redraw_emulate(ICaptain* app);
+
+static void icaptain_remote_browse(ICaptain* app) {
+    Storage* storage = furi_record_open(RECORD_STORAGE);
+    storage_simply_mkdir(storage, EXT_PATH("apps_data/icaptain"));
+    storage_simply_mkdir(storage, REMOTE_DIR);
+    furi_record_close(RECORD_STORAGE);
+
+    DialogsApp* dialogs = furi_record_open(RECORD_DIALOGS);
+    DialogsFileBrowserOptions options;
+    dialog_file_browser_set_basic_options(&options, REMOTE_EXT, NULL);
+    options.base_path = REMOTE_DIR;
+    options.hide_ext = true;
+    FuriString* path = furi_string_alloc_set(REMOTE_DIR);
+    bool picked = dialog_file_browser_show(dialogs, path, path, &options);
+    furi_record_close(RECORD_DIALOGS);
+
+    if(picked && icaptain_remote_read(app, furi_string_get_cstr(path))) {
+        FuriString* name = furi_string_alloc();
+        path_extract_filename(path, name, true);
+        strlcpy(app->emu_name, furi_string_get_cstr(name), sizeof(app->emu_name));
+        furi_string_free(name);
+        // One radio can't be the base and a remote at once
+        if(app->base_mode) icaptain_set_base(app, false);
+        app->emu_status = "OK sends the answer";
+        radio_listen(app); // the file may have changed the channel
+        view_dispatcher_switch_to_view(app->view_dispatcher, ICaptainViewEmulate);
+    } else if(picked) {
+        notification_message(app->notifications, &sequence_error);
+    }
+    furi_string_free(path);
+}
+
+// ---- Emulating a saved remote -------------------------------------------------
+
+// Send the selected answer the way a remote does: up to three times, listening
+// for the base's ACK on the other frequency after each. Blocks for up to
+// about 150 ms. UNTESTED against a real base.
+static void icaptain_emulate_send(ICaptain* app) {
+    static const uint8_t answer_nibble[5] = {0x1, 0x5, 0xD, 0xE, 0xA};
+    const IClickerChannel* ch = &channels[app->channel];
+    uint8_t e[4];
+    iclicker_encode_id(app->emu_id, e);
+    e[3] = (e[3] & 0xF0) | answer_nibble[app->emu_answer];
+    const uint8_t packet[6] = {0x85, e[0], e[1], e[2], e[3], (uint8_t)(e[0] + e[1] + e[2] + e[3])};
+    // The base swaps 0x55 / 0x00 in the first byte for 0x99 / 0x66
+    const uint8_t sync1 = e[0] == 0x55 ? 0x99 : e[0] == 0x00 ? 0x66 : e[0];
+
+    const char* status = "No base answered";
+    bool done = false;
+    for(uint8_t attempt = 0; attempt < 3 && !done; attempt++) {
+        radio_send(ch->remote_tx, 0x85, 0x85, packet, sizeof(packet));
+
+        // The ACK is 55 55 55 E0 E1 ...: sync on E0 E1 and take the next 3 bytes
+        furi_hal_subghz_set_frequency_and_path(ch->base_tx);
+        cc_write_reg(CC1101_SYNC1, sync1);
+        cc_write_reg(CC1101_SYNC0, e[1]);
+        cc_write_reg(CC1101_PKTLEN, 3);
+        furi_hal_subghz_flush_rx();
+        furi_hal_subghz_rx();
+
+        FuriHalCortexTimer timer = furi_hal_cortex_timer_get(45000);
+        while(!done && !furi_hal_cortex_timer_is_expired(timer)) {
+            uint8_t rxbytes = cc_read_status(CC1101_STATUS_RXBYTES);
+            if(rxbytes & 0x80) break;
+            if((rxbytes & 0x7F) < 5) continue;
+            uint8_t ack[5]; // 3 bytes + RSSI + LQI
+            cc_read_fifo(ack, 5);
+            FURI_LOG_I(TAG, "ack? %02X %02X %02X", ack[0], ack[1], ack[2]);
+            const uint8_t n = ack[1] & 0x0F;
+            if(ack[0] == e[2] && ack[1] == e[3]) {
+                status = "Accepted";
+                done = true;
+            } else if(ack[0] == (uint8_t)~e[2] && (ack[1] & 0xF0) == (e[3] & 0xF0) &&
+                      ack[2] == ((n << 4) | n)) {
+                status = n == 0x6 ? "Poll is closed" :
+                         n == 0x2 ? "Accepted" :
+                         n == 0x3 ? "Base wants a number" :
+                         n == 0xB ? "Base wants text" :
+                                    "Base wants another type";
+                done = true;
+            }
+        }
+        furi_hal_subghz_idle();
+    }
+    radio_listen(app);
+
+    app->emu_status = status;
+    notification_message(
+        app->notifications,
+        strcmp(status, "Accepted") == 0 ? &sequence_success : &sequence_error);
+}
+
+static void icaptain_draw_emulate(Canvas* canvas, void* model) {
+    ICaptain* app = ((ICaptainMainModel*)model)->app;
+    char line[40];
+    canvas_clear(canvas);
+
+    canvas_set_font(canvas, FontPrimary);
+    snprintf(line, sizeof(line), "%.16s", app->emu_name);
+    canvas_draw_str(canvas, 1, 9, line);
+    canvas_set_font(canvas, FontSecondary);
+    canvas_draw_str_aligned(canvas, 126, 2, AlignRight, AlignTop, channels[app->channel].name);
+    canvas_draw_line(canvas, 0, 11, 127, 11);
+
+    snprintf(
+        line,
+        sizeof(line),
+        "%02X%02X%02X%02X",
+        app->emu_id[0],
+        app->emu_id[1],
+        app->emu_id[2],
+        app->emu_id[3]);
+    canvas_draw_str(canvas, 0, 21, line);
+    canvas_draw_str_aligned(
+        canvas, 127, 21, AlignRight, AlignBottom, app->emu_is_v2 ? REMOTE_MODEL_V2 : "model unknown");
+
+    for(uint8_t i = 0; i < 5; i++) {
+        const uint8_t x = i * 26;
+        if(i == app->emu_answer) {
+            canvas_draw_rbox(canvas, x, 24, 24, 14, 2);
+            canvas_set_color(canvas, ColorWhite);
+        } else {
+            canvas_draw_rframe(canvas, x, 24, 24, 14, 2);
+        }
+        const char letter[2] = {'A' + i, 0};
+        canvas_set_font(canvas, FontPrimary);
+        canvas_draw_str_aligned(canvas, x + 12, 31, AlignCenter, AlignCenter, letter);
+        canvas_set_color(canvas, ColorBlack);
+    }
+
+    canvas_set_font(canvas, FontSecondary);
+    if(app->emu_status) {
+        canvas_draw_str_aligned(canvas, 64, 45, AlignCenter, AlignCenter, app->emu_status);
+    }
+    elements_button_left(canvas, "Prev");
+    elements_button_center(canvas, "Send");
+    elements_button_right(canvas, "Next");
+}
+
+static void icaptain_redraw_emulate(ICaptain* app) {
+    with_view_model(app->emulate_view, ICaptainMainModel * model, { UNUSED(model); }, true);
+}
+
+static bool icaptain_input_emulate(InputEvent* event, void* ctx) {
+    ICaptain* app = ctx;
+    const bool is_short = event->type == InputTypeShort;
+    const bool is_repeat = event->type == InputTypeRepeat;
+
+    if(event->key == InputKeyRight && (is_short || is_repeat)) {
+        app->emu_answer = (app->emu_answer + 1) % 5;
+    } else if(event->key == InputKeyLeft && (is_short || is_repeat)) {
+        app->emu_answer = (app->emu_answer + 4) % 5;
+    } else if(event->key == InputKeyUp && (is_short || is_repeat)) {
+        icaptain_set_channel(app, app->channel + 1);
+    } else if(event->key == InputKeyDown && (is_short || is_repeat)) {
+        icaptain_set_channel(app, app->channel + CHANNEL_COUNT - 1);
+    } else if(event->key == InputKeyOk && is_short) {
+        icaptain_emulate_send(app);
+    } else {
+        return false;
+    }
+    icaptain_redraw_emulate(app);
+    return true;
+}
+
 static void icaptain_settings_enter(void* ctx, uint32_t index) {
     ICaptain* app = ctx;
-    if(index != 2) return; // only the welcome text opens an editor
+    // channel, answer type and base TX (0, 1, 3) have nothing to open
+    if(index == 2) {
+        view_dispatcher_send_custom_event(app->view_dispatcher, ICaptainEventEditWelcome);
+    } else if(index == 4) {
+        view_dispatcher_send_custom_event(app->view_dispatcher, ICaptainEventSaveRemote);
+    } else if(index == 5) {
+        view_dispatcher_send_custom_event(app->view_dispatcher, ICaptainEventBrowseRemotes);
+    }
+}
+
+static void icaptain_welcome_edit(ICaptain* app) {
+    text_input_reset(app->text_input);
     strlcpy(app->welcome_edit, app->welcome, sizeof(app->welcome_edit));
     text_input_set_header_text(app->text_input, "Welcome text (8 max)");
     text_input_set_validator(app->text_input, icaptain_welcome_validator, app);
     text_input_set_minimum_length(app->text_input, 0);
     text_input_set_result_callback(
         app->text_input,
-        icaptain_welcome_entered,
+        icaptain_welcome_entered_cb,
         app,
         app->welcome_edit,
         sizeof(app->welcome_edit),
@@ -852,8 +1226,9 @@ static void icaptain_settings_enter(void* ctx, uint32_t index) {
 
 static void icaptain_confirm_result(DialogExResult result, void* ctx) {
     ICaptain* app = ctx;
-    if(result == DialogExResultRight) icaptain_set_base(app, true);
-    view_dispatcher_switch_to_view(app->view_dispatcher, ICaptainViewMain);
+    view_dispatcher_send_custom_event(
+        app->view_dispatcher,
+        result == DialogExResultRight ? ICaptainEventBaseConfirmed : ICaptainEventBaseCancelled);
 }
 
 // Transmitting is never a single key press: say what will go out and where.
@@ -907,6 +1282,37 @@ static bool icaptain_input(InputEvent* event, void* ctx) {
     return true;
 }
 
+static bool icaptain_custom_event(void* ctx, uint32_t event) {
+    ICaptain* app = ctx;
+    switch(event) {
+    case ICaptainEventEditWelcome:
+        icaptain_welcome_edit(app);
+        break;
+    case ICaptainEventWelcomeEntered:
+        icaptain_welcome_entered(app);
+        break;
+    case ICaptainEventSaveRemote:
+        icaptain_remote_save_prompt(app);
+        break;
+    case ICaptainEventNameEntered:
+        icaptain_name_entered(app);
+        break;
+    case ICaptainEventBrowseRemotes:
+        icaptain_remote_browse(app);
+        break;
+    case ICaptainEventBaseConfirmed:
+        icaptain_set_base(app, true);
+        view_dispatcher_switch_to_view(app->view_dispatcher, ICaptainViewMain);
+        break;
+    case ICaptainEventBaseCancelled:
+        view_dispatcher_switch_to_view(app->view_dispatcher, ICaptainViewMain);
+        break;
+    default:
+        return false;
+    }
+    return true;
+}
+
 // Runs every POLL_MS on the app thread, whichever view is showing, so the
 // base keeps answering while the settings are open.
 static void icaptain_tick(void* ctx) {
@@ -948,6 +1354,7 @@ int32_t icaptain_app(void* p) {
     app->view_dispatcher = view_dispatcher_alloc();
     view_dispatcher_set_event_callback_context(app->view_dispatcher, app);
     view_dispatcher_set_tick_event_callback(app->view_dispatcher, icaptain_tick, POLL_MS);
+    view_dispatcher_set_custom_event_callback(app->view_dispatcher, icaptain_custom_event);
 
     app->main_view = view_alloc();
     view_allocate_model(app->main_view, ViewModelTypeLockFree, sizeof(ICaptainMainModel));
@@ -965,6 +1372,8 @@ int32_t icaptain_app(void* p) {
         app->settings, "Answer type", QUESTION_MODE_COUNT, icaptain_question_changed, app);
     app->welcome_item = variable_item_list_add(app->settings, "Welcome", 1, NULL, app);
     app->base_tx_item = variable_item_list_add(app->settings, "Base TX", 1, NULL, app);
+    app->save_item = variable_item_list_add(app->settings, "Save remote", 1, NULL, app);
+    variable_item_list_add(app->settings, "Saved remotes", 1, NULL, app);
     variable_item_list_set_enter_callback(app->settings, icaptain_settings_enter, app);
     view_set_previous_callback(variable_item_list_get_view(app->settings), icaptain_back_to_main);
     view_dispatcher_add_view(
@@ -981,6 +1390,15 @@ int32_t icaptain_app(void* p) {
     view_set_previous_callback(dialog_ex_get_view(app->confirm), icaptain_back_to_main);
     view_dispatcher_add_view(
         app->view_dispatcher, ICaptainViewConfirm, dialog_ex_get_view(app->confirm));
+
+    app->emulate_view = view_alloc();
+    view_allocate_model(app->emulate_view, ViewModelTypeLockFree, sizeof(ICaptainMainModel));
+    with_view_model(app->emulate_view, ICaptainMainModel * model, { model->app = app; }, false);
+    view_set_context(app->emulate_view, app);
+    view_set_draw_callback(app->emulate_view, icaptain_draw_emulate);
+    view_set_input_callback(app->emulate_view, icaptain_input_emulate);
+    view_set_previous_callback(app->emulate_view, icaptain_back_to_settings);
+    view_dispatcher_add_view(app->view_dispatcher, ICaptainViewEmulate, app->emulate_view);
 
     furi_hal_power_suppress_charge_enter();
     furi_hal_subghz_reset();
@@ -1002,6 +1420,8 @@ int32_t icaptain_app(void* p) {
     view_dispatcher_remove_view(app->view_dispatcher, ICaptainViewSettings);
     view_dispatcher_remove_view(app->view_dispatcher, ICaptainViewTextInput);
     view_dispatcher_remove_view(app->view_dispatcher, ICaptainViewConfirm);
+    view_dispatcher_remove_view(app->view_dispatcher, ICaptainViewEmulate);
+    view_free(app->emulate_view);
     view_free(app->main_view);
     variable_item_list_free(app->settings);
     text_input_free(app->text_input);

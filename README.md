@@ -16,11 +16,11 @@ The name is a homage to [iSkipper](https://github.com/wizard97/iSkipper), which 
 |---|---|
 | ![tally](screenshots/tally.png) | ![numeric entry](screenshots/entry.png) |
 
-| Welcome text |
-|---|
-| ![welcome text editor](screenshots/welcome.png) |
+| Welcome text | A saved remote |
+|---|---|
+| ![welcome text editor](screenshots/welcome.png) | ![emulating a saved remote](screenshots/emulate.png) |
 
-(The tally and numeric screenshots use made-up data: I only own one remote.)
+(The tally, numeric and saved remote screenshots use made-up data: I only own one remote.)
 
 ## LLM disclaimer
 
@@ -34,13 +34,34 @@ This was written by Claude (Anthropic's model, via Claude Code) with me steering
 - Handles all three iClicker2 question types: multiple choice, numeric, and short answer
 - Settings screen for the welcome text (8 characters), channel, and question type, saved to `/ext/apps_data/icaptain/settings.conf`
 
-What it doesn't do (yet): act as a remote. That needs a real base station to test against, and one is in the mail.
+- Saves a remote it has heard to a file, and can load one and send A-E answers as that remote (see below). Sending is untested: it needs a real base station to answer it, and one is in the mail.
+
+## Saved remotes
+
+Like the Flipper's `.nfc` and `.rfid` files, but for clickers. In Config:
+
+- **Save remote** shows the ID of the last remote heard. OK names it and saves it.
+- **Saved remotes** opens a file browser. Pick one and you get a screen with A-E: Left/Right choose, OK sends, Up/Down change channel. It sends the way a remote does (up to three tries) and tells you what the base said: accepted, poll closed, or nothing.
+
+The files live in `/ext/apps_data/icaptain/remotes/` and look like this:
+
+```
+Filetype: iClicker remote
+Version: 1
+ID: 12 34 56 70
+Channel: CB
+Model: iClicker 2
+```
+
+- `ID` is the 8 digits on the back of the remote. The 4th byte is a check byte (XOR of the other three) and a file that fails it won't load.
+- `Channel` is where it was heard. Loading the file switches to it.
+- `Model` is `iClicker 2` if the remote was seen sending a numeric or text answer (only an iClicker 2 can), otherwise `unknown`: the packet has no model field and A-E looks the same from every generation. Edit it by hand if you know better. Nothing uses it yet; it's there for when numeric and text sending exist.
 
 ## Controls
 
 The main screen has a button bar, so most of this is on screen:
 
-- Left: Config (channel, answer type, welcome text, and the frequency the base will transmit on)
+- Left: Config (channel, answer type, welcome text, the frequency the base will transmit on, and saved remotes)
 - OK: start the base station. It asks first and tells you the frequency. While it's running the header is inverted and reads "Base on", and OK stops it.
 - Hold OK: clear the tally
 - Right: next answer type (A-E, Num, Text). Also clears, since it's a new question.
