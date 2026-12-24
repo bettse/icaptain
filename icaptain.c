@@ -396,11 +396,21 @@ static void icaptain_send_welcome(ICaptain* app) {
     radio_tx(app, 0x55, 0x55, tx, sizeof(tx));
 }
 
-// ACK (answer accepted): 55 55 55 | E0 E1 ~E2 (E3 & F0 | n) nn
-// n is the low nibble of the welcome packet's mode byte: 2 for multiple
-// choice, 3 for numeric, B for short answer. The remote checks it: the
-// multiple choice ACK sent to a numeric answer knocks it out of numeric mode.
+// ACKs, as base firmware v6.02 builds them. They tell the remote the current
+// question type, whatever it sent:
+//   multiple choice:  55 55 55 | E0 E1 E2 E3          (the answer packet echoed)
+//   numeric, text:    55 55 55 | E0 E1 ~E2 (E3 & F0 | n) nn   with n = 3 or B
+// n is the low nibble of the welcome packet's mode byte. The n form with n = 2
+// is what a real base sends when a non multiple choice packet turns up during
+// a multiple choice question; the remote accepts it for A-E answers too, and
+// sending it to a numeric answer knocks the remote out of numeric mode.
+// Not handled: a real base replaces E0 = 0x55 / 0x00 with 0x99 / 0x66.
 static void icaptain_send_ack(ICaptain* app, const uint8_t* e) {
+    if(app->question_mode == 0) {
+        uint8_t tx[5] = {0x55, e[0], e[1], e[2], e[3]};
+        radio_tx(app, 0x55, 0x55, tx, sizeof(tx));
+        return;
+    }
     uint8_t n = question_modes[app->question_mode].mode1 & 0x0F;
     uint8_t tx[6] = {0x55, e[0], e[1], (uint8_t)~e[2], (e[3] & 0xF0) | n, (n << 4) | n};
     radio_tx(app, 0x55, 0x55, tx, sizeof(tx));

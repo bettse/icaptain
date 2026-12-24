@@ -57,10 +57,11 @@ Base to remote:
 
 ```
 55 55 55 36 36 36 | 8 chars | mode1 | count lo hi | mode2 | sum     welcome
-55 55 55 | E0 E1 ~E2 (E3 & F0 | n) nn                              ACK
+55 55 55 | E0 E1 E2 E3                                             ACK, multiple choice (an echo)
+55 55 55 | E0 E1 ~E2 (E3 & F0 | n) nn                              ACK, numeric and short answer
 ```
 
-n is the question type: 2 for multiple choice, 3 for numeric, B for short answer. The remote checks it: send the multiple choice ACK to a numeric answer and it drops out of numeric mode.
+n is the question type: 3 for numeric, B for short answer (and 2 for multiple choice, though a real base only uses that form when the wrong kind of answer arrives; see the end of this file). The remote checks it: send n = 2 to a numeric answer and it drops out of numeric mode.
 
 As far as I can tell the numeric and short answer packets and their ACKs weren't documented anywhere before this. They were worked out from captures of my remote (the CRC by brute force over every 16-bit polynomial).
 
@@ -68,7 +69,7 @@ As far as I can tell the numeric and short answer packets and their ACKs weren't
 
 From a disassembly of base firmware v6.02 (the dump in [ammaraskar/iClicker-base-reversing](https://github.com/ammaraskar/iClicker-base-reversing)). Read from code, not yet seen from a real base:
 
-- A real base answers a multiple choice packet by echoing it: `55 55 55 E0 E1 E2 E3`, with E2 not inverted. The `2 / 22` form iCaptain sends is what a real base sends when some other packet type arrives during a multiple choice question. My remote shows a check mark for it anyway. In general the ACK carries the current question type, whatever was received.
+- A real base answers a multiple choice packet by echoing it: `55 55 55 E0 E1 E2 E3`, with E2 not inverted. iCaptain now does the same, but that hasn't been tried against a remote yet. The `2 / 22` form it used to send (which my remote showed a check mark for) is what a real base sends when some other packet type arrives during a multiple choice question. In general the ACK carries the current question type, whatever was received.
 - Poll closed: `55 55 55 E0 E1 ~E2 (E3 & F0 | 6) 66`, and the welcome packet switches to the multiple choice mode bytes.
 - The base checks that the byte after the ID (`33`, `BB`) is the type nibble doubled, and never looks at the numeric point byte.
 - There are more packet types: 4 and C (14 and 17 bytes, "sequence" numeric and alphanumeric, with ACKs `4 / 44` and `C / CC` followed by a count) and 7 and 8 (23 and 25 bytes). I haven't seen a remote send any of these.
