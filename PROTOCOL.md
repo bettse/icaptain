@@ -30,7 +30,7 @@ What iCaptain knows about what goes over the air. The multiple choice packet, ID
 | DC | 911.0 | 922.0 |
 | DD | 910.0 | 923.0 |
 
-In base mode iCaptain transmits on the "base transmits" frequency and nothing else. Only CB has been tested on air; the rest are from iSkipper's table.
+In base mode iCaptain transmits on the "base transmits" frequency and nothing else. Only CB has been tested on air. The whole table matches a disassembly of base firmware v6.02.
 
 ## Packets
 
@@ -63,3 +63,14 @@ Base to remote:
 n is the question type: 2 for multiple choice, 3 for numeric, B for short answer. The remote checks it: send the multiple choice ACK to a numeric answer and it drops out of numeric mode.
 
 As far as I can tell the numeric and short answer packets and their ACKs weren't documented anywhere before this. They were worked out from captures of my remote (the CRC by brute force over every 16-bit polynomial).
+
+## What the base firmware adds
+
+From a disassembly of base firmware v6.02 (the dump in [ammaraskar/iClicker-base-reversing](https://github.com/ammaraskar/iClicker-base-reversing)). Read from code, not yet seen from a real base:
+
+- A real base answers a multiple choice packet by echoing it: `55 55 55 E0 E1 E2 E3`, with E2 not inverted. The `2 / 22` form iCaptain sends is what a real base sends when some other packet type arrives during a multiple choice question. My remote shows a check mark for it anyway. In general the ACK carries the current question type, whatever was received.
+- Poll closed: `55 55 55 E0 E1 ~E2 (E3 & F0 | 6) 66`, and the welcome packet switches to the multiple choice mode bytes.
+- The base checks that the byte after the ID (`33`, `BB`) is the type nibble doubled, and never looks at the numeric point byte.
+- There are more packet types: 4 and C (14 and 17 bytes, "sequence" numeric and alphanumeric, with ACKs `4 / 44` and `C / CC` followed by a count) and 7 and 8 (23 and 25 bytes). I haven't seen a remote send any of these.
+- If E0 is 0x55 or 0x00 the base sends 0x99 or 0x66 in its place in the ACK.
+- A real base sends the welcome packet about every 2 seconds, and its default text is WELCOME.
