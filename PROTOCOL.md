@@ -1,6 +1,6 @@
 # iClicker protocol notes
 
-What iCaptain knows about what goes over the air. The multiple choice packet, ID encoding, and channel table come from [iSkipper](https://github.com/wizard97/iSkipper); the welcome packet and multiple choice ACK come from Ammar Askar's [base station write-up](https://blog.ammaraskar.com/iclicker-reverse-engineering/). The numeric and short answer parts were worked out from captures of one iClicker2 remote.
+What iCaptain knows about what goes over the air. The multiple choice packet, ID encoding, and channel table come from [iSkipper](https://github.com/wizard97/iSkipper); the welcome packet and multiple choice ACK come from Ammar Askar's [base station write-up](https://blog.ammaraskar.com/iclicker-reverse-engineering/). The numeric and short answer parts were worked out from captures of one iClicker2 remote. Everything was later checked against a real iClicker 2 base station (firmware 6.02) and a disassembly of that firmware; the last two sections say what was confirmed and how.
 
 ## Radio
 
@@ -30,7 +30,7 @@ What iCaptain knows about what goes over the air. The multiple choice packet, ID
 | DC | 911.0 | 922.0 |
 | DD | 910.0 | 923.0 |
 
-In base mode iCaptain transmits on the "base transmits" frequency and nothing else. Only CB has been tested on air. The whole table matches a disassembly of base firmware v6.02.
+In base mode iCaptain transmits on the "base transmits" frequency and nothing else. The whole table matches a disassembly of base firmware v6.02. On air, CB was tested with a real remote and DD with both a real remote and a real base (which listens on 910.0 and transmits on 923.0, as the table says).
 
 ## Packets
 
@@ -67,18 +67,18 @@ As far as I can tell the numeric and short answer packets and their ACKs weren't
 
 ## What the base firmware adds
 
-From a disassembly of base firmware v6.02 (the dump in [ammaraskar/iClicker-base-reversing](https://github.com/ammaraskar/iClicker-base-reversing)). Read from code, not yet seen from a real base:
+From a disassembly of base firmware v6.02 (the dump in [ammaraskar/iClicker-base-reversing](https://github.com/ammaraskar/iClicker-base-reversing)). These were read from code first; the real base later confirmed the echo ACK, the closed ACK, and the welcome packet. The extra packet types and the 55 / 00 substitution are still from code only.
 
 - A real base answers a multiple choice packet by echoing it: `55 55 55 E0 E1 E2 E3`, with E2 not inverted. iCaptain now does the same, and my remote shows a check mark for it. The `2 / 22` form it used to send (which my remote showed a check mark for) is what a real base sends when some other packet type arrives during a multiple choice question. In general the ACK carries the current question type, whatever was received.
 - Poll closed: `55 55 55 E0 E1 ~E2 (E3 & F0 | 6) 66`, and the welcome packet switches to the multiple choice mode bytes.
 - The base checks that the byte after the ID (`33`, `BB`) is the type nibble doubled, and never looks at the numeric point byte.
 - There are more packet types: 4 and C (14 and 17 bytes, "sequence" numeric and alphanumeric, with ACKs `4 / 44` and `C / CC` followed by a count) and 7 and 8 (23 and 25 bytes). I haven't seen a remote send any of these.
 - If E0 is 0x55 or 0x00 the base substitutes 0x99 or 0x66: in place in the numeric and short answer ACKs, and in the echo by appending a second copy, `55 55 55 E0 E1 E2 E3 | 99 E1 E2 E3`. Presumably a remote with such an ID listens for the substitute, since 55 looks like preamble. iCaptain does the same; about 1 remote in 128 is affected, and mine isn't one of them.
-- A real base sends the welcome packet about every 2 seconds, and its default text is WELCOME.
+- A real base sends the welcome packet about every 2 seconds (iCaptain: every second), and its default text is WELCOME.
 
 ## Checked against a real base
 
-With an iClicker 2 base (firmware 6.02) driven over USB, and iCaptain sending as a saved remote:
+With an iClicker 2 base (firmware 6.02) driven over USB, iCaptain sending as a saved remote, and my real remote answering both the base and iCaptain:
 
 - The base receives iCaptain's multiple choice packets and reports the right ID and answer.
 - The base's welcome packet is on the "base transmits" frequency and matches the layout above. Tested on channel DD (923.0 MHz).
@@ -87,3 +87,5 @@ With an iClicker 2 base (firmware 6.02) driven over USB, and iCaptain sending as
 - The base ACKs a ping (the Refresh button) like any other packet, so the reply tells the remote the question type: an echo for multiple choice, `3 / 33` for numeric, `B / BB` for text. iCaptain's "hold OK" on the emulate screen relies on this, and it worked for all three.
 - iCaptain's numeric and text packets, sent as a saved remote, are accepted by the base and come out of its USB side byte for byte like the ones from my real remote.
 - A base has to ACK a ping, not answer it with a welcome packet. iCaptain used to send a welcome in reply and my iClicker 2 showed NO BASE on Refresh; with an ACK (the echo, in a multiple choice question) it shows READY, the same as with the real base.
+- My real remote on the real base: check marks for A-E, `12.5` and `AB`, and over USB the base reports them as `02 13`, `02 1A` and `02 1B` carrying the same bytes the remote put on the air. The base never interprets a number or text; it passes the bytes through.
+- My real remote on iCaptain's base mode: READY on Refresh and a check mark for A, using the echo ACK.

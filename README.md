@@ -24,7 +24,7 @@ The name is a homage to [iSkipper](https://github.com/wizard97/iSkipper), which 
 
 ## LLM disclaimer
 
-This was written by Claude (Anthropic's model, via Claude Code) with me steering and pressing buttons on the remote. I haven't reviewed every line. It has been tested against exactly one iClicker2 remote and one base station on one Flipper, so treat it as a working experiment and not a polished app.
+This was written by Claude (Anthropic's model, via Claude Code) with me steering and pressing buttons on the remote. I haven't reviewed every line. It has been tested against exactly one iClicker 2 remote and one iClicker 2 base station (firmware 6.02) on one Flipper, so treat it as a working experiment and not a polished app.
 
 ## What it does
 
@@ -96,7 +96,7 @@ The packet formats (answers, welcome, ACKs) are written up in [PROTOCOL.md](PROT
 - The app does not check the Flipper's region setting before transmitting. In base mode it transmits on the base frequency of whatever channel you pick, so picking a channel that's legal where you are is on you. The frequencies are in [PROTOCOL.md](PROTOCOL.md#channels). iClickers live in 902-928 MHz, which is a license-free band in the Americas and not in most other places (Europe, for one).
 - Listening never transmits.
 - To change the channel on an iClicker2: hold power until the letters flash, then press the two letters.
-- Tested with one iClicker2. The original iClicker and iClicker+ should work for multiple choice (same packet), but I haven't tried one.
+- Tested with one iClicker 2 remote and one iClicker 2 base. The original iClicker and iClicker+ should work for multiple choice (same packet), but I haven't tried one.
 
 ## Credits
 
