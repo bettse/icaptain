@@ -24,7 +24,7 @@ The name is a homage to [iSkipper](https://github.com/wizard97/iSkipper), which 
 
 ## LLM disclaimer
 
-This was written by Claude (Anthropic's model, via Claude Code) with me steering and pressing buttons on the remote. I haven't reviewed every line. It has been tested against exactly one iClicker2 remote on one Flipper, so treat it as a working experiment and not a polished app.
+This was written by Claude (Anthropic's model, via Claude Code) with me steering and pressing buttons on the remote. I haven't reviewed every line. It has been tested against exactly one iClicker2 remote and one base station on one Flipper, so treat it as a working experiment and not a polished app.
 
 ## What it does
 
@@ -34,7 +34,7 @@ This was written by Claude (Anthropic's model, via Claude Code) with me steering
 - Handles all three iClicker2 question types: multiple choice, numeric, and short answer
 - Settings screen for the welcome text (8 characters), channel, and question type, saved to `/ext/apps_data/icaptain/settings.conf`
 
-- Saves a remote it has heard to a file, and can load one and send A-E answers as that remote (see below). Sending is untested: it needs a real base station to answer it, and one is in the mail.
+- Saves a remote it has heard to a file, and can load one and send A-E answers as that remote (see below). This works against a real iClicker 2 base (firmware 6.02): the base logs the answer and the Flipper hears its ACK.
 
 ## Saved remotes
 

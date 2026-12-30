@@ -75,3 +75,12 @@ From a disassembly of base firmware v6.02 (the dump in [ammaraskar/iClicker-base
 - There are more packet types: 4 and C (14 and 17 bytes, "sequence" numeric and alphanumeric, with ACKs `4 / 44` and `C / CC` followed by a count) and 7 and 8 (23 and 25 bytes). I haven't seen a remote send any of these.
 - If E0 is 0x55 or 0x00 the base substitutes 0x99 or 0x66: in place in the numeric and short answer ACKs, and in the echo by appending a second copy, `55 55 55 E0 E1 E2 E3 | 99 E1 E2 E3`. Presumably a remote with such an ID listens for the substitute, since 55 looks like preamble. iCaptain does the same; about 1 remote in 128 is affected, and mine isn't one of them.
 - A real base sends the welcome packet about every 2 seconds, and its default text is WELCOME.
+
+## Checked against a real base
+
+With an iClicker 2 base (firmware 6.02) driven over USB, and iCaptain sending as a saved remote:
+
+- The base receives iCaptain's multiple choice packets and reports the right ID and answer.
+- The base's welcome packet is on the "base transmits" frequency and matches the layout above. Tested on channel DD (923.0 MHz).
+- With the poll closed, the base answers `55 55 55 E0 E1 ~E2 (E3 & F0 | 6) 66`, about 1.5 ms after the packet.
+- With the poll open, the ACK comes much sooner: a receiver that takes 0.45 ms to start listening misses it. iCaptain's turnaround had to be cut to one SPI session to catch it. A CC1101 has to retune by 5 to 13 MHz between sending and listening, so this needs the synthesizer calibration for both frequencies saved in advance.

@@ -66,7 +66,7 @@ typedef enum {
 #define RX_LEN      6 // third sync byte + 5 byte packet
 #define RX_LEN_NUM  16 // numeric answers are 12 bytes; capture a few extra
 #define RX_LEN_LONG 19 // short answers are 15 bytes; capture a few extra
-#define RX_FIFO_MAX (RX_LEN_LONG + 2) // CC1101 appends RSSI and LQI
+#define RX_FIFO_MAX (RX_LEN_LONG + 2) // CC1101 appends RSSI and LQI; RX_LEN_LONG is the longest read
 #define TX_MAX      20
 #define WELCOME_MS  1000
 #define SAVE_DELAY_MS 1500 // settings are written this long after the last change
@@ -258,6 +258,89 @@ static void cc_write_fifo(const uint8_t* data, uint8_t size) {
     furi_check(size <= TX_MAX);
     memcpy(tx + 1, data, size);
     cc_trx(tx, rx, 1 + size);
+}
+
+static uint8_t cc_read_reg(uint8_t reg) {
+    uint8_t tx[2] = {reg | CC1101_READ, 0};
+    uint8_t rx[2] = {0};
+    cc_trx(tx, rx, 2);
+    return rx[1];
+}
+
+static void cc_write_burst(uint8_t reg, const uint8_t* data, uint8_t size) {
+    uint8_t tx[1 + 4] = {reg | CC1101_BURST};
+    uint8_t rx[1 + 4] = {0};
+    furi_check(size <= 4);
+    memcpy(tx + 1, data, size);
+    cc_trx(tx, rx, 1 + size);
+}
+
+// A frequency the radio can jump to in about 0.1 ms: the FREQ registers plus
+// the synthesizer calibration it got there. Jumping the normal way costs a
+// calibration, about 0.7 ms, which is too slow to catch a base's ACK.
+typedef struct {
+    uint8_t freq[3];
+    uint8_t fscal[3];
+} RadioPreset;
+
+static void radio_preset_learn(RadioPreset* preset, uint32_t hz) {
+    furi_hal_subghz_idle();
+    furi_hal_subghz_set_frequency_and_path(hz); // calibrates
+    preset->freq[0] = cc_read_reg(CC1101_FREQ2);
+    preset->freq[1] = cc_read_reg(CC1101_FREQ1);
+    preset->freq[2] = cc_read_reg(CC1101_FREQ0);
+    preset->fscal[0] = cc_read_reg(CC1101_FSCAL3);
+    preset->fscal[1] = cc_read_reg(CC1101_FSCAL2);
+    preset->fscal[2] = cc_read_reg(CC1101_FSCAL1);
+}
+
+static void radio_preset_apply(const RadioPreset* preset) {
+    cc_write_burst(CC1101_FREQ2, preset->freq, 3);
+    cc_write_burst(CC1101_FSCAL3, preset->fscal, 3);
+}
+
+// The fastest we can go from "packet sent" to listening on another frequency:
+// one SPI session, watching the chip status byte until the transmitter is
+// idle, then two burst writes and the RX strobe. Each separate transaction
+// through cc_trx costs about 85 us, which adds up to too long for an ACK
+// that starts a few hundred microseconds after the packet ends.
+static void cc_cs_pulse(void) {
+    furi_hal_gpio_write(spi->cs, true);
+    furi_hal_gpio_write(spi->cs, false);
+}
+
+static void radio_fast_rx_after_tx(const RadioPreset* preset, uint8_t mdmcfg2) {
+    uint8_t rx[8];
+    furi_hal_spi_acquire(spi);
+    FuriHalCortexTimer timer = furi_hal_cortex_timer_get(20000);
+    bool sent = false;
+    while(!furi_hal_cortex_timer_is_expired(timer)) {
+        uint8_t nop = CC1101_STROBE_SNOP;
+        uint8_t status = 0;
+        furi_hal_spi_bus_trx(spi, &nop, &status, 1, 10);
+        cc_cs_pulse();
+        uint8_t state = (status >> 4) & 0x7; // 0 idle, 2 TX
+        if(state == 2) sent = true;
+        if(sent && state == 0) break;
+    }
+    // FREQ2 FREQ1 FREQ0 MDMCFG4 MDMCFG3 MDMCFG2 are consecutive registers
+    const uint8_t a[7] = {
+        CC1101_FREQ2 | CC1101_BURST,
+        preset->freq[0],
+        preset->freq[1],
+        preset->freq[2],
+        0x0C, // MDMCFG4, as in icaptain_preset
+        0x80, // MDMCFG3
+        mdmcfg2};
+    furi_hal_spi_bus_trx(spi, (uint8_t*)a, rx, sizeof(a), 10);
+    cc_cs_pulse();
+    const uint8_t b[4] = {
+        CC1101_FSCAL3 | CC1101_BURST, preset->fscal[0], preset->fscal[1], preset->fscal[2]};
+    furi_hal_spi_bus_trx(spi, (uint8_t*)b, rx, sizeof(b), 10);
+    cc_cs_pulse();
+    uint8_t srx = CC1101_STROBE_SRX;
+    furi_hal_spi_bus_trx(spi, &srx, rx, 1, 10);
+    furi_hal_spi_release(spi);
 }
 
 static void radio_restart_rx(void) {
@@ -1065,37 +1148,57 @@ static void icaptain_remote_browse(ICaptain* app) {
 
 // Send the selected answer the way a remote does: up to three times, listening
 // for the base's ACK on the other frequency after each. Blocks for up to
-// about 150 ms. UNTESTED against a real base.
+// about 150 ms.
+//
+// The base ACKs within a millisecond or two, on a frequency 5-13 MHz away,
+// so the turnaround has to be fast. Both frequencies are calibrated up front
+// and automatic calibration is turned off; and the packet is sent with the
+// radio's own preamble and sync switched off (they go in the FIFO as data),
+// so the sync word and packet length can already be set for the ACK.
+#define EMU_LEN 12 // AA AA AA AA 85 85 85 + 5 byte packet; also the RX length
 static void icaptain_emulate_send(ICaptain* app) {
     static const uint8_t answer_nibble[5] = {0x1, 0x5, 0xD, 0xE, 0xA};
     const IClickerChannel* ch = &channels[app->channel];
     uint8_t e[4];
     iclicker_encode_id(app->emu_id, e);
     e[3] = (e[3] & 0xF0) | answer_nibble[app->emu_answer];
-    const uint8_t packet[6] = {0x85, e[0], e[1], e[2], e[3], (uint8_t)(e[0] + e[1] + e[2] + e[3])};
+    const uint8_t packet[EMU_LEN] = {
+        0xAA, 0xAA, 0xAA, 0xAA, 0x85, 0x85, 0x85,
+        e[0], e[1], e[2], e[3], (uint8_t)(e[0] + e[1] + e[2] + e[3])};
     // The base swaps 0x55 / 0x00 in the first byte for 0x99 / 0x66
     const uint8_t sync1 = e[0] == 0x55 ? 0x99 : e[0] == 0x00 ? 0x66 : e[0];
 
+    RadioPreset rx_preset, tx_preset;
+    radio_preset_learn(&rx_preset, ch->base_tx);
+    radio_preset_learn(&tx_preset, ch->remote_tx);
+    furi_hal_subghz_idle();
+    cc_write_reg(CC1101_MCSM0, 0x08); // no automatic calibration
+    // The ACK is 55 55 55 E0 E1 ...: sync on E0 E1 and look at what follows
+    cc_write_reg(CC1101_SYNC1, sync1);
+    cc_write_reg(CC1101_SYNC0, e[1]);
+    cc_write_reg(CC1101_PKTLEN, EMU_LEN);
+
     const char* status = "No base answered";
     bool done = false;
+    uint32_t turnaround_us = 0;
     for(uint8_t attempt = 0; attempt < 3 && !done; attempt++) {
-        radio_send(ch->remote_tx, 0x85, 0x85, packet, sizeof(packet));
-
-        // The ACK is 55 55 55 E0 E1 ...: sync on E0 E1 and take the next 3 bytes
-        furi_hal_subghz_set_frequency_and_path(ch->base_tx);
-        cc_write_reg(CC1101_SYNC1, sync1);
-        cc_write_reg(CC1101_SYNC0, e[1]);
-        cc_write_reg(CC1101_PKTLEN, 3);
-        furi_hal_subghz_flush_rx();
-        furi_hal_subghz_rx();
+        radio_preset_apply(&tx_preset);
+        cc_write_reg(CC1101_MDMCFG2, 0x00); // 2-FSK, no preamble or sync added
+        furi_hal_subghz_flush_tx();
+        cc_write_fifo(packet, EMU_LEN);
+        cc_strobe(CC1101_STROBE_STX);
+        uint32_t t0 = DWT->CYCCNT;
+        // 0x02: sync on 16/16 bits again
+        radio_fast_rx_after_tx(&rx_preset, 0x02);
+        turnaround_us = (DWT->CYCCNT - t0) / (SystemCoreClock / 1000000);
 
         FuriHalCortexTimer timer = furi_hal_cortex_timer_get(45000);
         while(!done && !furi_hal_cortex_timer_is_expired(timer)) {
             uint8_t rxbytes = cc_read_status(CC1101_STATUS_RXBYTES);
             if(rxbytes & 0x80) break;
-            if((rxbytes & 0x7F) < 5) continue;
-            uint8_t ack[5]; // 3 bytes + RSSI + LQI
-            cc_read_fifo(ack, 5);
+            if((rxbytes & 0x7F) < EMU_LEN + 2) continue;
+            uint8_t ack[EMU_LEN + 2]; // + RSSI and LQI
+            cc_read_fifo(ack, sizeof(ack));
             FURI_LOG_I(TAG, "ack? %02X %02X %02X", ack[0], ack[1], ack[2]);
             const uint8_t n = ack[1] & 0x0F;
             if(ack[0] == e[2] && ack[1] == e[3]) {
@@ -1112,7 +1215,12 @@ static void icaptain_emulate_send(ICaptain* app) {
             }
         }
         furi_hal_subghz_idle();
+        furi_hal_subghz_flush_rx();
     }
+    // turnaround here includes the ~630 us the packet spends on air
+    FURI_LOG_I(TAG, "emulate: %s, tx + turnaround %lu us", status, turnaround_us);
+    cc_write_reg(CC1101_MCSM0, 0x18);
+    cc_write_reg(CC1101_MDMCFG2, 0x02);
     radio_listen(app);
 
     app->emu_status = status;
