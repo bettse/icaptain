@@ -69,7 +69,7 @@ As far as I can tell the numeric and short answer packets and their ACKs weren't
 
 From a disassembly of base firmware v6.02 (the dump in [ammaraskar/iClicker-base-reversing](https://github.com/ammaraskar/iClicker-base-reversing)). Read from code, not yet seen from a real base:
 
-- A real base answers a multiple choice packet by echoing it: `55 55 55 E0 E1 E2 E3`, with E2 not inverted. iCaptain now does the same, but that hasn't been tried against a remote yet. The `2 / 22` form it used to send (which my remote showed a check mark for) is what a real base sends when some other packet type arrives during a multiple choice question. In general the ACK carries the current question type, whatever was received.
+- A real base answers a multiple choice packet by echoing it: `55 55 55 E0 E1 E2 E3`, with E2 not inverted. iCaptain now does the same, and my remote shows a check mark for it. The `2 / 22` form it used to send (which my remote showed a check mark for) is what a real base sends when some other packet type arrives during a multiple choice question. In general the ACK carries the current question type, whatever was received.
 - Poll closed: `55 55 55 E0 E1 ~E2 (E3 & F0 | 6) 66`, and the welcome packet switches to the multiple choice mode bytes.
 - The base checks that the byte after the ID (`33`, `BB`) is the type nibble doubled, and never looks at the numeric point byte.
 - There are more packet types: 4 and C (14 and 17 bytes, "sequence" numeric and alphanumeric, with ACKs `4 / 44` and `C / CC` followed by a count) and 7 and 8 (23 and 25 bytes). I haven't seen a remote send any of these.
@@ -86,3 +86,4 @@ With an iClicker 2 base (firmware 6.02) driven over USB, and iCaptain sending as
 - With the poll open, the ACK comes much sooner: a receiver that takes 0.45 ms to start listening misses it. iCaptain's turnaround had to be cut to one SPI session to catch it. A CC1101 has to retune by 5 to 13 MHz between sending and listening, so this needs the synthesizer calibration for both frequencies saved in advance.
 - The base ACKs a ping (the Refresh button) like any other packet, so the reply tells the remote the question type: an echo for multiple choice, `3 / 33` for numeric, `B / BB` for text. iCaptain's "hold OK" on the emulate screen relies on this, and it worked for all three.
 - iCaptain's numeric and text packets, sent as a saved remote, are accepted by the base and come out of its USB side byte for byte like the ones from my real remote.
+- A base has to ACK a ping, not answer it with a welcome packet. iCaptain used to send a welcome in reply and my iClicker 2 showed NO BASE on Refresh; with an ACK (the echo, in a multiple choice question) it shows READY, the same as with the real base.

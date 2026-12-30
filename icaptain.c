@@ -640,7 +640,6 @@ static bool icaptain_poll_radio(ICaptain* app) {
     uint8_t available = rxbytes & 0x7F;
     uint8_t ack_for[4];
     bool ack = false;
-    bool welcome = false;
     const uint8_t fifo_len = app->rx_len + 2;
     while(available >= fifo_len) {
         uint8_t buf[RX_FIFO_MAX];
@@ -676,9 +675,11 @@ static bool icaptain_poll_radio(ICaptain* app) {
                 updated = true;
             }
         } else if(icaptain_handle_short(app, buf, rssi)) {
-            if(is_ping) {
-                welcome = true; // the remote wants to know the question type
-            } else if(app->rx_len == RX_LEN) {
+            // A ping (the Refresh button) gets an ACK like any answer, as on
+            // a real base: the ACK's form is how the remote learns the
+            // question type. Replying with a welcome packet instead leaves
+            // an iClicker 2 showing NO BASE.
+            if(is_ping || app->rx_len == RX_LEN) {
                 memcpy(ack_for, p, 4);
                 ack = true;
             }
@@ -687,13 +688,7 @@ static bool icaptain_poll_radio(ICaptain* app) {
         furi_mutex_release(app->mutex);
     }
 
-    if(app->base_mode) {
-        if(ack) icaptain_send_ack(app, ack_for);
-        if(welcome) {
-            app->last_welcome = furi_get_tick();
-            icaptain_send_welcome(app);
-        }
-    }
+    if(app->base_mode && ack) icaptain_send_ack(app, ack_for);
     return updated;
 }
 
