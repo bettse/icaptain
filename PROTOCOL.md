@@ -84,3 +84,5 @@ With an iClicker 2 base (firmware 6.02) driven over USB, and iCaptain sending as
 - The base's welcome packet is on the "base transmits" frequency and matches the layout above. Tested on channel DD (923.0 MHz).
 - With the poll closed, the base answers `55 55 55 E0 E1 ~E2 (E3 & F0 | 6) 66`, about 1.5 ms after the packet.
 - With the poll open, the ACK comes much sooner: a receiver that takes 0.45 ms to start listening misses it. iCaptain's turnaround had to be cut to one SPI session to catch it. A CC1101 has to retune by 5 to 13 MHz between sending and listening, so this needs the synthesizer calibration for both frequencies saved in advance.
+- The base ACKs a ping (the Refresh button) like any other packet, so the reply tells the remote the question type: an echo for multiple choice, `3 / 33` for numeric, `B / BB` for text. iCaptain's "hold OK" on the emulate screen relies on this, and it worked for all three.
+- iCaptain's numeric and text packets, sent as a saved remote, are accepted by the base and come out of its USB side byte for byte like the ones from my real remote.

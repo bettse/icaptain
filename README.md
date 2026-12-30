@@ -34,7 +34,7 @@ This was written by Claude (Anthropic's model, via Claude Code) with me steering
 - Handles all three iClicker2 question types: multiple choice, numeric, and short answer
 - Settings screen for the welcome text (8 characters), channel, and question type, saved to `/ext/apps_data/icaptain/settings.conf`
 
-- Saves a remote it has heard to a file, and can load one and send A-E answers as that remote (see below). This works against a real iClicker 2 base (firmware 6.02): the base logs the answer and the Flipper hears its ACK.
+- Saves a remote it has heard to a file, and can load one and answer as that remote: A-E, numbers and text (see below). This works against a real iClicker 2 base (firmware 6.02): the base logs the answer and the Flipper hears its ACK.
 
 ## Saved remotes
 
@@ -42,6 +42,11 @@ Like the Flipper's `.nfc` and `.rfid` files, but for clickers. In Config:
 
 - **Save remote** shows the ID of the last remote heard. OK names it and saves it.
 - **Saved remotes** opens a file browser. Pick one and you get a screen with A-E: Left/Right choose, OK sends, Up/Down change channel. It sends the way a remote does (up to three tries) and tells you what the base said: accepted, poll closed, or nothing.
+- **Hold OK** on that screen does what the remote's Refresh button does: it asks the base what kind of question is open. If the base wants a number or text (and the file says the remote is an iClicker 2), the A-E row turns into eight character cells: Up/Down change the character, Left/Right move, OK sends. Yes, that's the same fiddly entry as the real remote.
+
+| Sending a number |
+|---|
+| ![numeric entry as a saved remote](screenshots/emulate-number.png) |
 
 The files live in `/ext/apps_data/icaptain/remotes/` and look like this:
 
@@ -55,7 +60,7 @@ Model: iClicker 2
 
 - `ID` is the 8 digits on the back of the remote. The 4th byte is a check byte (XOR of the other three) and a file that fails it won't load.
 - `Channel` is where it was heard. Loading the file switches to it.
-- `Model` is `iClicker 2` if the remote was seen sending a numeric or text answer (only an iClicker 2 can), otherwise `unknown`: the packet has no model field and A-E looks the same from every generation. Edit it by hand if you know better. Nothing uses it yet; it's there for when numeric and text sending exist.
+- `Model` is `iClicker 2` if the remote was seen sending a numeric or text answer (only an iClicker 2 can), otherwise `unknown`: the packet has no model field and A-E looks the same from every generation. Edit it by hand if you know better. Only an `iClicker 2` file is offered number and text entry.
 
 ## Controls
 

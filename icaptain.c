@@ -66,8 +66,8 @@ typedef enum {
 #define RX_LEN      6 // third sync byte + 5 byte packet
 #define RX_LEN_NUM  16 // numeric answers are 12 bytes; capture a few extra
 #define RX_LEN_LONG 19 // short answers are 15 bytes; capture a few extra
-#define RX_FIFO_MAX (RX_LEN_LONG + 2) // CC1101 appends RSSI and LQI; RX_LEN_LONG is the longest read
-#define TX_MAX      20
+#define RX_FIFO_MAX 26 // longest read: an emulated text answer (22) + RSSI and LQI
+#define TX_MAX      24
 #define WELCOME_MS  1000
 #define SAVE_DELAY_MS 1500 // settings are written this long after the last change
 #define VOTERS_MAX  256 // remotes remembered for the tally
@@ -164,6 +164,9 @@ typedef struct {
     uint8_t emu_id[4];
     bool emu_is_v2;
     uint8_t emu_answer; // 0-4 for A-E
+    uint8_t emu_type; // 0 A-E, 1 numeric, 2 text: what the base last said it wants
+    uint8_t emu_entry[8]; // numeric or text entry, as indexes into the type's character set
+    uint8_t emu_cursor;
     const char* emu_status;
     bool settings_dirty;
     uint32_t settings_changed_at;
@@ -1135,7 +1138,8 @@ static void icaptain_remote_browse(ICaptain* app) {
         furi_string_free(name);
         // One radio can't be the base and a remote at once
         if(app->base_mode) icaptain_set_base(app, false);
-        app->emu_status = "OK sends the answer";
+        app->emu_status = "OK sends, hold OK asks base";
+        app->emu_type = 0;
         radio_listen(app); // the file may have changed the channel
         view_dispatcher_switch_to_view(app->view_dispatcher, ICaptainViewEmulate);
     } else if(picked) {
@@ -1146,25 +1150,38 @@ static void icaptain_remote_browse(ICaptain* app) {
 
 // ---- Emulating a saved remote -------------------------------------------------
 
-// Send the selected answer the way a remote does: up to three times, listening
-// for the base's ACK on the other frequency after each. Blocks for up to
-// about 150 ms.
+// What the base said in reply to a packet we sent as a remote.
+typedef enum {
+    EmuReplyNone, // nothing heard
+    EmuReplyEcho, // our packet echoed back: a multiple choice question, answer taken
+    EmuReplyClosed,
+    EmuReplyChoice, // the n / nn form, n = 2
+    EmuReplyNumeric, // n = 3
+    EmuReplyText, // n = B
+    EmuReplyOther,
+} EmuReply;
+
+#define EMU_LEAD     7 // AA AA AA AA 85 85 85
+#define EMU_BODY_MAX 15
+
+// Send one packet the way a remote does: up to three times, listening for the
+// base's ACK on the other frequency after each. `body` is everything after
+// the 85 85 85 sync, starting with the four encoded ID bytes. Blocks for up
+// to about 150 ms.
 //
-// The base ACKs within a millisecond or two, on a frequency 5-13 MHz away,
-// so the turnaround has to be fast. Both frequencies are calibrated up front
-// and automatic calibration is turned off; and the packet is sent with the
-// radio's own preamble and sync switched off (they go in the FIFO as data),
-// so the sync word and packet length can already be set for the ACK.
-#define EMU_LEN 12 // AA AA AA AA 85 85 85 + 5 byte packet; also the RX length
-static void icaptain_emulate_send(ICaptain* app) {
-    static const uint8_t answer_nibble[5] = {0x1, 0x5, 0xD, 0xE, 0xA};
+// The base ACKs an open poll within a few hundred microseconds, on a
+// frequency 5-13 MHz away, so the turnaround has to be fast. Both frequencies
+// are calibrated up front and automatic calibration is turned off; and the
+// packet is sent with the radio's own preamble and sync switched off (they go
+// in the FIFO as data), so the sync word and packet length can already be
+// set for the ACK. Checked against a real base, firmware 6.02.
+static EmuReply icaptain_emulate_exchange(ICaptain* app, const uint8_t* body, uint8_t body_len) {
     const IClickerChannel* ch = &channels[app->channel];
-    uint8_t e[4];
-    iclicker_encode_id(app->emu_id, e);
-    e[3] = (e[3] & 0xF0) | answer_nibble[app->emu_answer];
-    const uint8_t packet[EMU_LEN] = {
-        0xAA, 0xAA, 0xAA, 0xAA, 0x85, 0x85, 0x85,
-        e[0], e[1], e[2], e[3], (uint8_t)(e[0] + e[1] + e[2] + e[3])};
+    const uint8_t* e = body;
+    const uint8_t len = EMU_LEAD + body_len; // also the RX length; the extra bytes are noise
+    uint8_t packet[EMU_LEAD + EMU_BODY_MAX] = {0xAA, 0xAA, 0xAA, 0xAA, 0x85, 0x85, 0x85};
+    furi_check(body_len <= EMU_BODY_MAX);
+    memcpy(packet + EMU_LEAD, body, body_len);
     // The base swaps 0x55 / 0x00 in the first byte for 0x99 / 0x66
     const uint8_t sync1 = e[0] == 0x55 ? 0x99 : e[0] == 0x00 ? 0x66 : e[0];
 
@@ -1176,57 +1193,180 @@ static void icaptain_emulate_send(ICaptain* app) {
     // The ACK is 55 55 55 E0 E1 ...: sync on E0 E1 and look at what follows
     cc_write_reg(CC1101_SYNC1, sync1);
     cc_write_reg(CC1101_SYNC0, e[1]);
-    cc_write_reg(CC1101_PKTLEN, EMU_LEN);
+    cc_write_reg(CC1101_PKTLEN, len);
 
-    const char* status = "No base answered";
-    bool done = false;
-    uint32_t turnaround_us = 0;
-    for(uint8_t attempt = 0; attempt < 3 && !done; attempt++) {
+    EmuReply reply = EmuReplyNone;
+    for(uint8_t attempt = 0; attempt < 3 && reply == EmuReplyNone; attempt++) {
         radio_preset_apply(&tx_preset);
         cc_write_reg(CC1101_MDMCFG2, 0x00); // 2-FSK, no preamble or sync added
         furi_hal_subghz_flush_tx();
-        cc_write_fifo(packet, EMU_LEN);
+        cc_write_fifo(packet, len);
         cc_strobe(CC1101_STROBE_STX);
-        uint32_t t0 = DWT->CYCCNT;
-        // 0x02: sync on 16/16 bits again
-        radio_fast_rx_after_tx(&rx_preset, 0x02);
-        turnaround_us = (DWT->CYCCNT - t0) / (SystemCoreClock / 1000000);
+        radio_fast_rx_after_tx(&rx_preset, 0x02); // 0x02: sync on 16/16 bits again
 
         FuriHalCortexTimer timer = furi_hal_cortex_timer_get(45000);
-        while(!done && !furi_hal_cortex_timer_is_expired(timer)) {
+        while(reply == EmuReplyNone && !furi_hal_cortex_timer_is_expired(timer)) {
             uint8_t rxbytes = cc_read_status(CC1101_STATUS_RXBYTES);
             if(rxbytes & 0x80) break;
-            if((rxbytes & 0x7F) < EMU_LEN + 2) continue;
-            uint8_t ack[EMU_LEN + 2]; // + RSSI and LQI
-            cc_read_fifo(ack, sizeof(ack));
+            if((rxbytes & 0x7F) < len + 2) continue;
+            uint8_t ack[RX_FIFO_MAX]; // + RSSI and LQI
+            cc_read_fifo(ack, len + 2);
             FURI_LOG_I(TAG, "ack? %02X %02X %02X", ack[0], ack[1], ack[2]);
             const uint8_t n = ack[1] & 0x0F;
             if(ack[0] == e[2] && ack[1] == e[3]) {
-                status = "Accepted";
-                done = true;
+                reply = EmuReplyEcho;
             } else if(ack[0] == (uint8_t)~e[2] && (ack[1] & 0xF0) == (e[3] & 0xF0) &&
                       ack[2] == ((n << 4) | n)) {
-                status = n == 0x6 ? "Poll is closed" :
-                         n == 0x2 ? "Accepted" :
-                         n == 0x3 ? "Base wants a number" :
-                         n == 0xB ? "Base wants text" :
-                                    "Base wants another type";
-                done = true;
+                reply = n == 0x6 ? EmuReplyClosed :
+                        n == 0x2 ? EmuReplyChoice :
+                        n == 0x3 ? EmuReplyNumeric :
+                        n == 0xB ? EmuReplyText :
+                                   EmuReplyOther;
             }
         }
         furi_hal_subghz_idle();
         furi_hal_subghz_flush_rx();
     }
-    // turnaround here includes the ~630 us the packet spends on air
-    FURI_LOG_I(TAG, "emulate: %s, tx + turnaround %lu us", status, turnaround_us);
     cc_write_reg(CC1101_MCSM0, 0x18);
     cc_write_reg(CC1101_MDMCFG2, 0x02);
     radio_listen(app);
+    return reply;
+}
 
-    app->emu_status = status;
+static const char* const emu_charset[3] = {
+    "",
+    " 0123456789.-E^", // numeric
+    " ABCDEFGHIJKLMNOPQRSTUVWXYZ", // text; codes for digits and symbols aren't known yet
+};
+static const char* const emu_type_name[3] = {"A-E", "Num", "Text"};
+
+// Turn a reply into what the user sees, and follow the base's question type
+// the way a real remote does. `sent` is the type of the packet just sent.
+static void icaptain_emulate_result(ICaptain* app, EmuReply reply, uint8_t sent, bool was_ping) {
+    uint8_t wants = app->emu_type;
+    bool accepted = false;
+    switch(reply) {
+    case EmuReplyNone:
+        app->emu_status = "No base answered";
+        break;
+    case EmuReplyClosed:
+        app->emu_status = "Poll is closed";
+        break;
+    case EmuReplyEcho:
+    case EmuReplyChoice:
+        wants = 0;
+        accepted = sent == 0;
+        break;
+    case EmuReplyNumeric:
+        wants = 1;
+        accepted = sent == 1;
+        break;
+    case EmuReplyText:
+        wants = 2;
+        accepted = sent == 2;
+        break;
+    default:
+        app->emu_status = "Base wants a type I don't know";
+        break;
+    }
+    if(reply != EmuReplyNone && reply != EmuReplyClosed && reply != EmuReplyOther) {
+        if(!app->emu_is_v2 && wants != 0) {
+            // A five button remote can't answer these
+            app->emu_status = wants == 1 ? "Base wants a number" : "Base wants text";
+            accepted = false;
+        } else {
+            if(wants != app->emu_type) {
+                app->emu_type = wants;
+                memset(app->emu_entry, 0, sizeof(app->emu_entry));
+                app->emu_cursor = 0;
+            }
+            app->emu_status = was_ping          ? (wants == 0 ? "Base wants A-E" :
+                                                   wants == 1 ? "Base wants a number" :
+                                                                "Base wants text") :
+                              accepted          ? "Accepted" :
+                              wants == 0        ? "Base wants A-E" :
+                              wants == 1        ? "Base wants a number" :
+                                                  "Base wants text";
+        }
+    }
     notification_message(
-        app->notifications,
-        strcmp(status, "Accepted") == 0 ? &sequence_success : &sequence_error);
+        app->notifications, (accepted || (was_ping && reply != EmuReplyNone)) ? &sequence_success : &sequence_error);
+}
+
+// The Refresh button: a ping, which the base answers like any other packet.
+static void icaptain_emulate_refresh(ICaptain* app) {
+    uint8_t body[5];
+    iclicker_encode_id(app->emu_id, body);
+    body[3] = (body[3] & 0xF0) | 0x2;
+    body[4] = (uint8_t)(body[0] + body[1] + body[2] + body[3]);
+    icaptain_emulate_result(app, icaptain_emulate_exchange(app, body, 5), 0xFF, true);
+}
+
+static void icaptain_emulate_send(ICaptain* app) {
+    uint8_t body[EMU_BODY_MAX];
+    iclicker_encode_id(app->emu_id, body);
+    uint8_t len;
+
+    if(app->emu_type == 0) {
+        static const uint8_t answer_nibble[5] = {0x1, 0x5, 0xD, 0xE, 0xA};
+        body[3] = (body[3] & 0xF0) | answer_nibble[app->emu_answer];
+        body[4] = (uint8_t)(body[0] + body[1] + body[2] + body[3]);
+        len = 5;
+    } else {
+        // Trailing blanks don't count; a blank in the middle has no known code
+        const char* set = emu_charset[app->emu_type];
+        uint8_t count = 8;
+        while(count && app->emu_entry[count - 1] == 0) count--;
+        if(count == 0) {
+            app->emu_status = "Nothing entered";
+            return;
+        }
+        for(uint8_t i = 0; i < count; i++) {
+            if(app->emu_entry[i] == 0) {
+                app->emu_status = "No gaps, please";
+                return;
+            }
+        }
+        if(app->emu_type == 1) {
+            // 8 nibbles: 1 unused, 2-B digits, C 'E', D '-', E '^'. The point
+            // takes no nibble: a mask in the next byte says which character
+            // it follows, and only positions 1-3 are understood.
+            uint8_t nibbles[8] = {1, 1, 1, 1, 1, 1, 1, 1};
+            uint8_t n = 0, mask = 0;
+            for(uint8_t i = 0; i < count; i++) {
+                char c = set[app->emu_entry[i]];
+                if(c == '.') {
+                    if(n < 1 || n > 3 || mask) {
+                        app->emu_status = "Point: after digit 1-3 only";
+                        return;
+                    }
+                    mask = 0x8 >> n;
+                } else {
+                    nibbles[n++] = c == 'E' ? 0xC : c == '-' ? 0xD : c == '^' ? 0xE : (c - '0' + 2);
+                }
+            }
+            if(n == 1 && nibbles[0] == 2 && !mask) mask = 0x4; // a real remote sends 0 as "0."
+            body[3] = (body[3] & 0xF0) | 0x3;
+            body[4] = 0x33;
+            for(uint8_t i = 0; i < 4; i++) body[5 + i] = (nibbles[i * 2] << 4) | nibbles[i * 2 + 1];
+            body[9] = (mask << 4) | 0x0F;
+            uint16_t crc = iclicker_crc16(body, 10);
+            body[10] = crc >> 8;
+            body[11] = crc & 0xFF;
+            len = 12;
+        } else {
+            body[3] = (body[3] & 0xF0) | 0xB;
+            body[4] = 0xBB;
+            for(uint8_t i = 0; i < 8; i++) {
+                body[5 + i] = i < count ? (0x03 + app->emu_entry[i] - 1) : 0x01;
+            }
+            uint16_t crc = iclicker_crc16(body, 13);
+            body[13] = crc >> 8;
+            body[14] = crc & 0xFF;
+            len = 15;
+        }
+    }
+    icaptain_emulate_result(app, icaptain_emulate_exchange(app, body, len), app->emu_type, false);
 }
 
 static void icaptain_draw_emulate(Canvas* canvas, void* model) {
@@ -1235,10 +1375,11 @@ static void icaptain_draw_emulate(Canvas* canvas, void* model) {
     canvas_clear(canvas);
 
     canvas_set_font(canvas, FontPrimary);
-    snprintf(line, sizeof(line), "%.16s", app->emu_name);
+    snprintf(line, sizeof(line), "%.14s", app->emu_name);
     canvas_draw_str(canvas, 1, 9, line);
     canvas_set_font(canvas, FontSecondary);
-    canvas_draw_str_aligned(canvas, 126, 2, AlignRight, AlignTop, channels[app->channel].name);
+    snprintf(line, sizeof(line), "%s  %s", emu_type_name[app->emu_type], channels[app->channel].name);
+    canvas_draw_str_aligned(canvas, 126, 2, AlignRight, AlignTop, line);
     canvas_draw_line(canvas, 0, 11, 127, 11);
 
     snprintf(
@@ -1253,18 +1394,36 @@ static void icaptain_draw_emulate(Canvas* canvas, void* model) {
     canvas_draw_str_aligned(
         canvas, 127, 21, AlignRight, AlignBottom, app->emu_is_v2 ? REMOTE_MODEL_V2 : "model unknown");
 
-    for(uint8_t i = 0; i < 5; i++) {
-        const uint8_t x = i * 26;
-        if(i == app->emu_answer) {
-            canvas_draw_rbox(canvas, x, 24, 24, 14, 2);
-            canvas_set_color(canvas, ColorWhite);
-        } else {
-            canvas_draw_rframe(canvas, x, 24, 24, 14, 2);
+    canvas_set_font(canvas, FontPrimary);
+    if(app->emu_type == 0) {
+        for(uint8_t i = 0; i < 5; i++) {
+            const uint8_t x = i * 26;
+            if(i == app->emu_answer) {
+                canvas_draw_rbox(canvas, x, 24, 24, 14, 2);
+                canvas_set_color(canvas, ColorWhite);
+            } else {
+                canvas_draw_rframe(canvas, x, 24, 24, 14, 2);
+            }
+            const char letter[2] = {'A' + i, 0};
+            canvas_draw_str_aligned(canvas, x + 12, 31, AlignCenter, AlignCenter, letter);
+            canvas_set_color(canvas, ColorBlack);
         }
-        const char letter[2] = {'A' + i, 0};
-        canvas_set_font(canvas, FontPrimary);
-        canvas_draw_str_aligned(canvas, x + 12, 31, AlignCenter, AlignCenter, letter);
-        canvas_set_color(canvas, ColorBlack);
+    } else {
+        // Eight character cells, the one under the cursor inverted. Up/Down
+        // change the character, like the arrows on the real remote.
+        const char* set = emu_charset[app->emu_type];
+        for(uint8_t i = 0; i < 8; i++) {
+            const uint8_t x = 4 + i * 15;
+            if(i == app->emu_cursor) {
+                canvas_draw_box(canvas, x, 24, 13, 14);
+                canvas_set_color(canvas, ColorWhite);
+            } else {
+                canvas_draw_line(canvas, x, 37, x + 12, 37);
+            }
+            const char c[2] = {set[app->emu_entry[i]], 0};
+            canvas_draw_str_aligned(canvas, x + 6, 31, AlignCenter, AlignCenter, c);
+            canvas_set_color(canvas, ColorBlack);
+        }
     }
 
     canvas_set_font(canvas, FontSecondary);
@@ -1284,17 +1443,30 @@ static bool icaptain_input_emulate(InputEvent* event, void* ctx) {
     ICaptain* app = ctx;
     const bool is_short = event->type == InputTypeShort;
     const bool is_repeat = event->type == InputTypeRepeat;
+    const bool step = is_short || is_repeat;
+    const bool entry = app->emu_type != 0;
 
-    if(event->key == InputKeyRight && (is_short || is_repeat)) {
-        app->emu_answer = (app->emu_answer + 1) % 5;
-    } else if(event->key == InputKeyLeft && (is_short || is_repeat)) {
-        app->emu_answer = (app->emu_answer + 4) % 5;
-    } else if(event->key == InputKeyUp && (is_short || is_repeat)) {
-        icaptain_set_channel(app, app->channel + 1);
-    } else if(event->key == InputKeyDown && (is_short || is_repeat)) {
-        icaptain_set_channel(app, app->channel + CHANNEL_COUNT - 1);
-    } else if(event->key == InputKeyOk && is_short) {
+    if(event->key == InputKeyOk && is_short) {
         icaptain_emulate_send(app);
+    } else if(event->key == InputKeyOk && event->type == InputTypeLong) {
+        // Like the remote's Refresh button: ask the base what it wants
+        icaptain_emulate_refresh(app);
+    } else if(!entry && event->key == InputKeyRight && step) {
+        app->emu_answer = (app->emu_answer + 1) % 5;
+    } else if(!entry && event->key == InputKeyLeft && step) {
+        app->emu_answer = (app->emu_answer + 4) % 5;
+    } else if(!entry && event->key == InputKeyUp && step) {
+        icaptain_set_channel(app, app->channel + 1);
+    } else if(!entry && event->key == InputKeyDown && step) {
+        icaptain_set_channel(app, app->channel + CHANNEL_COUNT - 1);
+    } else if(entry && event->key == InputKeyRight && step) {
+        app->emu_cursor = (app->emu_cursor + 1) % 8;
+    } else if(entry && event->key == InputKeyLeft && step) {
+        app->emu_cursor = (app->emu_cursor + 7) % 8;
+    } else if(entry && (event->key == InputKeyUp || event->key == InputKeyDown) && step) {
+        const uint8_t size = strlen(emu_charset[app->emu_type]);
+        uint8_t* c = &app->emu_entry[app->emu_cursor];
+        *c = (*c + (event->key == InputKeyUp ? 1 : size - 1)) % size;
     } else {
         return false;
     }
